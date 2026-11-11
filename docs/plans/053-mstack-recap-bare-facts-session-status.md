@@ -11,6 +11,8 @@ review-required: eng
 created: 2026-07-30
 deferred: 2026-07-31
 deferred-reason: "mid-session orientation for a human who is present; orthogonal to unattended operation, unblocks nothing, nothing depends on it"
+reviews:
+  - type=eng verdict=changes-requested date=2026-11-11 by=mstack-review
 ---
 
 ## Requirements
@@ -162,3 +164,35 @@ without waking anyone is a real need or a monument to one Tuesday.
 
 Related: cctrl plan 038 enforces session policy at the tool boundary. Independent
 of this plan; do not couple them.
+
+## Eng review findings (2026-11-11) — changes requested
+
+Recorded verdict: `eng changes-requested`. The four-question shape, the hard
+format limits, and the self-report vs measured split are good design. The plan
+is not executable as written; it would be blocked at `mstack-run` Step 3b.
+
+1. **[P1] Not in executable plan format.** No `- [ ]` acceptance criteria in
+   Requirements (premise-lint finds none), no `**Files expected to change:**`,
+   no `**Out of scope:**`, and every Verification item is prose describing a
+   test that does not exist (verify-lint: 6 UNPROBED, 0 probed). Name the new
+   files (e.g. `skills/mstack-recap/SKILL.md`, a machine-check script under
+   `skills/mstack-run/scripts/`, its smoke suite, the routing line in
+   `AGENTS.md`) and turn each Verification bullet into a real command against
+   a fixture.
+2. **[P1] Two MACHINE CHECK fields have no data source.** "Context: 62%" and
+   "Tests: not run (this session)" are presented as *measured*, but a shell
+   helper has no way to read the host's context usage, and nothing in mstack
+   records which commands ran in the current session (no hit for either in
+   `skills/` or `bin/`). Either cite a real source per host (Claude Code /
+   Codex), move these into the self-reported half, or drop them. As written
+   they would be the session's own guess printed under the "measured" label,
+   which defeats the stated two-trust-level design.
+3. **[P2] The DISAGREEMENT rule depends on field 2.** "context above 80%" is a
+   DISAGREEMENT trigger; if context % is not measurable, the trigger must be
+   removed or re-sourced with it.
+4. **[P2] Routing collision.** The `status report` alias overlaps the
+   existing routing line in `AGENTS.md` that sends "where are we" / "backlog
+   status" to `mstack-status`. Pick aliases that do not collide, or state the
+   disambiguation rule (session vs backlog) in the routing table.
+5. **[P3] Deferred status.** The plan is `deferred` (2026-07-31). Re-review is
+   only useful once it is un-deferred and reworked; no need to rush the fixes.
