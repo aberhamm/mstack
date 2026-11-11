@@ -10,7 +10,26 @@ needs-review: none
 review-required: eng
 created: 2026-07-29
 qa: automated
+reviews:
+  - type=eng verdict=approved date=2026-11-11 by=mstack-review
 ---
+
+## Plain-English Summary
+
+When a plan adds a new test, the automatic quality check that runs after the
+work is supposed to run that test too. In one real case the configured test
+command carried a filter that quietly skipped the new test file, so the check
+came back green while never touching the new code. This plan adds a check that,
+before any work starts, asks whether the configured test command would even
+pick up the test files a plan says it will add, and flags the plan when it
+would not.
+
+**What changes in the code:** A small tool reads the plan's list of files,
+picks out the test files, asks the configured test runner to list (not run) the
+tests it would execute, and reports each declared test file as reachable,
+unreachable, not created yet, or unknown. The plan checker runs it per plan and
+treats an existing-but-skipped test file as a blocking problem. A test suite
+reproduces the original filter escape.
 
 ## Requirements
 
@@ -41,6 +60,47 @@ passed, exactly as a check that cannot run is not a check that passed (046).
       smoke suite.
 
 ## Design
+
+### Implementation status at eng review (2026-11-11)
+
+Most of this plan has already shipped, ahead of its completion bookkeeping, in
+`56020fe`: `health-reach.sh reach` (REACHABLE / UNREACHABLE / PENDING / UNKNOWN,
+exit `EXIT_HEALTH_UNREACHABLE=34`), `health-reach-smoke.sh` (7/7 on `35e8765`,
+including the `-k` exclusion fixture), and the plan-doctor Step 3.8 wiring.
+PENDING (declared test file not created yet) is a shipped, deliberate state:
+reported, never blocking. Keep it.
+
+What is NOT shipped, and is the remaining work when this plan executes:
+
+1. Runner coverage. The shipped script supports `pytest` and `jest` only
+   (`health-reach.sh` prints `supported: pytest, jest`). Add best-effort
+   `go test -list .` and `vitest` enumeration as designed below, each with a
+   smoke case using a stub binary (the same stub pattern
+   `health-reach-smoke.sh` already uses for pytest). Any runner still
+   unrecognized stays UNKNOWN.
+2. **[P1] A collection failure reads as UNREACHABLE, not UNKNOWN (AC4).** In
+   `_collect`, the pytest branch runs collection with `2>/dev/null )" || true`
+   and always `return 0`. When collection itself fails (pytest missing,
+   ImportError in a conftest, exit 127) the collected set is empty, so every
+   EXISTING declared test file reports UNREACHABLE and the plan is blocked
+   with exit 34 for a fault in the environment, not in the selector. Same for
+   the jest branch. Fix: capture the collection exit status. For pytest, exit
+   0 (tests collected) and exit 5 (no tests collected, a legitimate empty
+   result) are valid collections and keep the REACHABLE/UNREACHABLE answer;
+   any other nonzero status, or a missing runner binary, yields UNKNOWN for
+   every declared file. For jest, any nonzero status yields UNKNOWN. Add a smoke case with a stub runner that
+   exits 2 (collection error) and assert UNKNOWN, exit 0.
+3. Design correction: `verify-lint.sh`'s `_pytest_collects` returns only a
+   COUNT of collected ids, not the collected set, so "reuse `_pytest_collects`"
+   below was never possible; the shipped `health-reach.sh` has its own
+   `_collect`. Keep it that way; do not refactor the two together in this plan.
+4. The AGENTS.md doctrine note. AGENTS.md lists the smoke suite but has no
+   note extending the plan-043 section ("The Health Gate Never Silently
+   No-Ops"). Add a short paragraph there: a gate whose selector excludes the
+   code under test is not a gate that passed; UNREACHABLE blocks, PENDING and
+   UNKNOWN report.
+
+Do not rewrite the shipped pytest/jest paths.
 
 Reuse, do not reinvent: `verify-lint.sh` already shells `pytest --collect-only`
 and parses the collected set (`_pytest_collects`). The same mechanism answers
@@ -86,4 +146,8 @@ Checks:
 - [cmd] `bash skills/mstack-run/scripts/health-reach-smoke.sh`
 - [assert] `grep -c "UNKNOWN" skills/mstack-run/scripts/health-reach.sh`
 - [cmd] `grep -q "health-reach" skills/mstack-plan-doctor/SKILL.md`
+- [cmd] `grep -q "vitest" skills/mstack-run/scripts/health-reach.sh`
+- [cmd] `grep -q "go test" skills/mstack-run/scripts/health-reach.sh`
+- [cmd] `grep -q "selector excludes the code under test" AGENTS.md`
+- [cmd] `grep -q "collection error" skills/mstack-run/scripts/health-reach-smoke.sh`
 - [manual] confirm the `-k` fixture reproduces the original escape before the fix
