@@ -1,16 +1,33 @@
 ---
 id: 087
 title: detect plans whose work shipped but whose status never closed
-status: pending
+status: blocked
 blocked-by: []
 priority: 34
 goal: audit-remediation-roadmap
 allows-migrations: false
-needs-review: none
+needs-review: eng
 review-required: eng
 created: 2026-07-31
 qa: automated
+reviews:
+  - type=eng verdict=changes-requested date=2026-11-11 by=mstack-review
 ---
+
+## Plain-English Summary
+
+Sometimes the work for a plan gets finished and committed, but the plan is never
+marked finished, so the automatic runner keeps offering it as the next job and
+a worker wastes a run on work that is already done. This plan adds a read-only
+check that notices when a waiting plan's own success checks already pass, warns
+about it on the status screen, and makes the runner stop and report such a plan
+instead of working on it. It never marks anything finished by itself.
+
+**What changes in the code:** The existing plan-check probe gains a mode that
+answers "does this waiting plan already look satisfied?", with a cautious
+default of "can't tell" whenever any check can't be safely run. The status
+screen shows a warning line for satisfied plans, and the runner refuses to start
+one. A test suite covers the satisfied, not-satisfied and can't-tell cases.
 
 ## Requirements
 
@@ -124,3 +141,60 @@ Checks:
 - [assert] `grep -c "never auto-close" AGENTS.md`
 - [cmd] `grep -q "EXIT_PLAN_SATISFIED=35" skills/mstack-run/scripts/lib.sh`
 - [manual] run the check against plans 045 and 047 and confirm both report SATISFIED with a clear gate, and 046 reports SATISFIED with an open eng gate
+
+## Eng review findings (2026-11-11) — changes requested
+
+Recorded verdict: `eng changes-requested`. The goal is right and the
+never-auto-close refusal is the right shape; the detector as specified cannot
+produce its own motivating result. Resolve these before re-review.
+
+1. **[P1] AC3 + AC5 make the motivating cases unsatisfiable.** AC3 reuses
+   `verify-lint.sh probe`, which classifies every check whose head is not on
+   its read-only allowlist as UNPROBED (`bash` and `shellcheck` are not on it).
+   AC5 makes any unprobeable check force UNDETERMINED. Measured on `35e8765`:
+   045 has 7 UNPROBED checks, 046 has 1 (`bash .../verify-lint-smoke.sh`), 047
+   has 1 (`bash .../health-reach-smoke.sh`). So under this design none of the
+   three plans named in Requirements can ever read SATISFIED, and the
+   `[manual]` acceptance check ("045 and 047 report SATISFIED") fails by
+   construction. Across all 18 pending/blocked plans in the backlog, a
+   fail-closed reading of the probe flags 0. Decide one of: (a) a separate,
+   explicitly-scoped executor for the satisfied check that may run declared
+   smoke suites (a new trust boundary; say who may run it — `mstack-status`
+   is read-only and must not execute plan-supplied commands), (b) accept that
+   only fully-probeable plans can be SATISFIED and rewrite Requirements and the
+   manual check to match, or (c) change the signal (for example: the plan's
+   declared "Files expected to change" all exist AND every probeable check
+   passes, reported as LIKELY-SATISFIED, advisory only). This is an
+   architectural call, not an auto-fix.
+2. **[P1] "every executable check exits 0" is not "the work is done".** Plans
+   routinely carry checks that pass before implementation (`bash -n` on an
+   existing file, `config.sh show`, `status.sh`, `test -f` on a file the plan
+   only edits). A plan whose probeable checks are all of that kind reads
+   SATISFIED while none of its work exists, and AC7 then makes `mstack-run`
+   refuse to execute real work. That is the "strand real work" outcome the AC5
+   rationale calls the more expensive error. The design needs a
+   discrimination rule (for example, require at least one check that names a
+   declared new file or a post-condition that is PENDING at plan creation), or
+   the `mstack-run` integration must be a warning, not a refusal. Note also
+   that `verify-lint.sh` scores an `[assert]` whose expectation is not
+   machine-checkable (numeric or prose tail) on exit code alone, so
+   `grep -c X f` with an expected count passes on a single match.
+3. **[P2] Dead verification check.** `shellcheck skills/mstack-run/scripts/verify-lint.sh`
+   fails on unmodified main with SC1091 (single-file shellcheck cannot follow
+   `lib.sh`; see the `shellcheck-sc1091-needs-glob-gate` learning). Use the
+   canonical glob gate `shellcheck skills/mstack-run/scripts/*.sh`.
+4. **[P2] Stale exit-code collision list.** Design says "do not collide with
+   10-19, 20, 21-22, 23-28, 30-34"; `lib.sh` now also defines 36-40. 35 is
+   still free and is reserved for this plan in `lib.sh` comments; update the
+   list so the worker does not pick 36+.
+5. **[P3] Stale premise.** "Plans 045, 046, and 047 ... still read
+   `status: pending`" and "046 ... assert-completable returns 23" describe the
+   backlog on 2026-07-31. 046/047 received eng review on 2026-11-11; re-measure
+   before citing them as fixtures, or build the smoke fixtures in a temp repo
+   instead of depending on live backlog state (the manual check does the
+   latter wrong today). Specifics: 045 is not fully satisfied (its
+   `grep -c 'What user-visible problem does this solve' skills/mstack-wrap-up/SKILL.md`
+   check is PENDING on `35e8765`); 047's eng gate was open too, not "clear";
+   and the claim that 045-047 are "the picker's first three picks" is false,
+   since `pick-next.sh` also filters on `needs-review`/`blocked-by` and sorts by
+   priority (it returns 058 on `35e8765`).
