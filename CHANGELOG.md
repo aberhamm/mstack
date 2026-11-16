@@ -170,6 +170,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
     with `rules.amendment_repass`.
 
 ### Changed
+- **Handoff resumes now open with a concise briefing.** The agent checks current
+  state, recommends the next action, and highlights decisions or blockers.
+  Checkpoints preserve constraints, decisions, verification evidence, and checkout
+  identity; consumed checkpoints remain recoverable for seven days.
+<!-- commits: 9b8960d -->
 - **Wrap-up routes durable knowledge to committed docs**, not to the gitignored
   learnings store. Newly-discovered conventions and decisions become a proposed
   edit to the relevant tracked doc; `learned-patterns` is demoted to
