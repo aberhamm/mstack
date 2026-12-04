@@ -1,7 +1,7 @@
 ---
 id: 105
 title: find why mstack scripts run so slowly on Windows
-status: pending
+status: in-progress
 blocked-by: []
 priority:
 goal: find-why-mstack-scripts-run-so-slowly-on-windows
