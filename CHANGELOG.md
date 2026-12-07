@@ -194,6 +194,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
   delegation for implementation is now mandated rather than implied.
 
 ### Fixed
+- **Bash scripts keep LF line endings on Windows.** Normalize CRLF shell
+  entrypoints and helpers to LF, and add Git attributes for shell scripts,
+  setup, bin entrypoints, and hooks to prevent CRLF checkouts. Installed skill
+  copies on the affected device were repaired without changing script logic.
 - **Portable skill discovery and metadata.** Skills resolve helpers from their
   loaded installation instead of assuming a personal checkout. Descriptions
   stay within the 1,024-character limit, tool metadata uses portable strings,
