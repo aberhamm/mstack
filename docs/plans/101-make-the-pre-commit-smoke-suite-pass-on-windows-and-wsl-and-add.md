@@ -1,7 +1,7 @@
 ---
 id: 101
 title: make the pre-commit smoke suite pass on Windows and WSL, and add seam-check-smoke to it
-status: pending
+status: in-progress
 blocked-by: []
 priority:
 goal: make-the-pre-commit-smoke-suite-pass-on-windows-and-wsl-and-add
