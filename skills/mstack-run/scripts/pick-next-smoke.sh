@@ -41,6 +41,14 @@ PN="$SCRIPT_DIR/pick-next.sh"
 CLEAN=()
 cleanup() { [ "${#CLEAN[@]}" -gt 0 ] && rm -rf "${CLEAN[@]}"; return 0; }
 trap cleanup EXIT
+# One suite root, created and registered HERE in the parent shell. new_repo runs
+# inside $(...) — a subshell — so anything it appends to CLEAN is lost when the
+# subshell exits; registering per-fixture dirs there leaked one dir per case.
+# Every fixture repo and temp file lives under SUITE_TMP, so one rm covers all.
+SUITE_TMP="$(mktemp -d "${TMPDIR:-/tmp}/pick-next-smoke-XXXXXX")" \
+  || { echo "[pick-next-smoke] FAIL: mktemp failed" >&2; exit 1; }
+SUITE_TMP="$(cd "$SUITE_TMP" && pwd -P)"
+CLEAN+=("$SUITE_TMP")
 PASSED=0
 fail() { echo "[pick-next-smoke] FAIL: $*" >&2; exit 1; }
 ok()   { PASSED=$((PASSED + 1)); echo "[pick-next-smoke] ok: $*"; }
@@ -57,9 +65,9 @@ MSTACK_ROOT="$(git -C "$SCRIPT_DIR" rev-parse --show-toplevel 2>/dev/null || tru
 # from `git rev-parse --show-toplevel` (/var -> /private/var on macOS).
 new_repo() {
   local t
-  t="$(mktemp -d "${TMPDIR:-/tmp}/pick-next-smoke-XXXXXX")" || fail "mktemp failed"
+  # Under SUITE_TMP (not itself a repo), so the fixture is its own toplevel.
+  t="$(mktemp -d "$SUITE_TMP/repo-XXXXXX")" || fail "mktemp failed"
   t="$(cd "$t" && pwd -P)"
-  CLEAN+=("$t")
   mkdir -p "$t/docs/plans"
   ( cd "$t" && git init -q && git config user.email s@e.com && git config user.name s ) \
     || fail "git init failed in $t"
@@ -81,7 +89,7 @@ OUT="" ERR="" RC=0
 run_pick() {
   local repo="$1"; shift
   local errf
-  errf="$(mktemp "${TMPDIR:-/tmp}/pick-next-smoke-err-XXXXXX")" || fail "mktemp failed"
+  errf="$(mktemp "$SUITE_TMP/err-XXXXXX")" || fail "mktemp failed"
   OUT="$( cd "$repo" && bash "$PN" "$@" 2>"$errf" )" && RC=0 || RC=$?
   ERR="$(cat "$errf")"
   rm -f "$errf"
