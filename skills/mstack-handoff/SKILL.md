@@ -290,11 +290,24 @@ picked **Save + spawn fresh session**.
 
    This launches a detached session seeded with `resume from handoff
    <short-summary>` and then polls until a new managed session appears.
+   The successor keeps this session's role (`spawn_role=`): a repo
+   orchestrator spawns with `--orch-kind repo`, a fleet manager with
+   `--orch-kind fleet --succeeds <this session>`, a worker as a plain worker.
+   `spawn_role=unknown` means the role could not be read and a plain worker
+   was launched; say so to the user.
 
    - On `spawn_ok=false`: tell the user the spawn did not come up, that **the
      current session is untouched**, and give them the manual resume command
-     (`resume from handoff <short-summary>` in a new session). Stop here — do
-     not offer to close anything.
+     (`resume from handoff <short-summary>` in a new session). Relay
+     `cctrl_exit` and any `cctrl_stderr=` lines. Stop here — do not offer to
+     close anything.
+   - On `reason=needs-user-decision: orchestrator-kind` (cctrl exit 78): ask
+     the user which kind (repo or fleet) and re-run `cctrl start` with that
+     `--orch-kind`. **Never guess a kind or retry without asking.**
+   - If the new session came up wrong (e.g. wrong role) and already consumed
+     the checkpoint, `bash "$HANDOFF_HELPER" restore <short-summary>` moves
+     the newest consumed copy back to active (it refuses if an active one
+     exists) so the spawn can be redone.
    - On `spawn_ok=true`: report `new_session` and the `attach_command`. The new
      agent is waiting on the handoff; it will not start work on its own.
 3. Only after a verified `spawn_ok=true`, ask whether to close the current
@@ -522,8 +535,9 @@ After successfully printing a nonempty checkpoint, `handoff.sh resume` moves it
 into a unique directory under `.mstack/handoffs/consumed/` and reports its absolute
 recovery path. Normal list/resolve/resume ignores this archive. Printing the
 document is not proof the receiving model retained it; the archive permits retry.
-To recover, copy the reported archived file back to `.mstack/handoffs/` (check
-for an existing filename first), then use the normal resume command.
+To recover, run `handoff.sh restore <short-summary>` (moves the newest
+consumed copy back; refuses if an active one exists), then use the normal
+resume command.
 
 ### Auto-prune stale handoffs
 

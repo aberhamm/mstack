@@ -18,6 +18,7 @@ Commands:
   list [--all-projects]       List handoff checkpoints
   resolve [short-summary]     Print the checkpoint selected for resume
   resume [short-summary]      Print and archive the selected checkpoint
+  restore <short-summary>     Move the newest consumed copy back to active
   prune [--all-projects]      Delete active/consumed checkpoints older than 7 days
   write-anomaly <reason>      Write an anomaly handoff from execution manifest
   cctrl-status                Report whether a cctrl spawn handoff is available
@@ -290,6 +291,44 @@ cmd_resume() {
   touch "$archived" || return 1
   printf '\nRecovery checkpoint: %s\n' "$archived"
   printf 'Handoff context loaded. Verify current state and present the resume briefing before continuing.\n'
+}
+
+# Move the most recent consumed copy of a checkpoint back into the active
+# handoffs dir, e.g. after a spawned session resumed it with the wrong role.
+cmd_restore() {
+  local wanted="${1:-}" project hdir tmp file mtime newest active
+  [ $# -eq 1 ] && [ -n "$wanted" ] || die "usage: handoff.sh restore <short-summary>"
+  project="$(current_project_list)"
+  hdir="$(handoff_dir_for_project "$project")"
+  active="$(resolve_by_summary "$project" "$wanted" 2>/dev/null || true)"
+  if [ -n "$active" ]; then
+    echo "An active handoff checkpoint matching '$wanted' already exists: $active" >&2
+    return 3
+  fi
+  tmp="$(mktemp)"
+  while IFS= read -r file; do
+    [ -n "$file" ] || continue
+    [ "$(summary_from_path "$file")" = "$wanted" ] || continue
+    mtime="$(stat_mtime "$file")"
+    printf '%s\t%s\n' "$mtime" "$file" >> "$tmp"
+  done <<EOF
+$(find "$hdir/consumed" -mindepth 2 -maxdepth 2 -type f -name "$HANDOFF_GLOB" -print 2>/dev/null)
+EOF
+  if [ ! -s "$tmp" ]; then
+    rm -f "$tmp"
+    echo "No consumed handoff checkpoint found matching '$wanted'." >&2
+    return 2
+  fi
+  newest="$(sort -k1,1n -k2,2 "$tmp" | tail -1 | cut -f2-)"
+  rm -f "$tmp"
+  if [ -e "$hdir/$(basename "$newest")" ]; then
+    echo "Refusing to overwrite active file: $hdir/$(basename "$newest")" >&2
+    return 3
+  fi
+  mv "$newest" "$hdir/$(basename "$newest")" || return 1
+  rmdir "$(dirname "$newest")" 2>/dev/null || true
+  echo "restored=$hdir/$(basename "$newest")"
+  echo "resume_command=resume from handoff ${wanted}"
 }
 
 prune_project() {
@@ -657,9 +696,53 @@ cmd_cctrl_status() {
   echo "can_close_self=${can_close}"
 }
 
+# Decide which role the successor session should carry. Prints exactly one of
+#   orchestrator:repo | orchestrator:fleet | orchestrator: | worker | unknown
+# on stdout ("orchestrator:" = orchestrator whose kind could not be read).
+# A reason for "unknown" goes to stderr. Never guesses an orchestrator kind.
+spawn_role_for_session() {
+  local session="$1" peers rows
+  if ! command -v jq >/dev/null 2>&1; then
+    echo "jq not available" >&2; echo unknown; return 0
+  fi
+  if [ -z "$session" ]; then
+    echo "current session name unknown" >&2; echo unknown; return 0
+  fi
+  if ! peers="$(cctrl peer ls --json 2>/dev/null)"; then
+    echo "cctrl peer ls failed" >&2; echo unknown; return 0
+  fi
+  # A session can have several peer rows (manual registrations plus the
+  # derived row); only rows that carry a role count. Conflicting rows are
+  # unknown rather than a pick.
+  if ! rows="$(printf '%s' "$peers" | jq -r --arg s "$session" '
+      [(.peers // [])[] | select(.session == $s and (.role // "") != "")
+        | "\(.role):\(.orch_kind // "")"] | unique | .[]' 2>/dev/null)"; then
+    echo "cctrl peer ls output unparseable" >&2; echo unknown; return 0
+  fi
+  case "$(printf '%s\n' "$rows" | grep -c .)" in
+    0) echo "no peer row with a role for $session" >&2; echo unknown ;;
+    1)
+      case "$rows" in
+        orchestrator:repo|orchestrator:fleet) echo "$rows" ;;
+        orchestrator:*) echo "orchestrator:" ;;
+        worker:*) echo worker ;;
+        *) echo "unrecognised role '$rows' for $session" >&2; echo unknown ;;
+      esac ;;
+    *) echo "conflicting peer rows for $session: $(printf '%s' "$rows" | tr '\n' ' ')" >&2; echo unknown ;;
+  esac
+}
+
 # Spawn a detached cctrl session seeded to resume the named handoff, then
 # validate that a new managed session actually appeared. Prints key=value
-# lines: spawn_ok, plus new_session/attach_command/resume_command on success.
+# lines: spawn_role (always), spawn_ok, plus new_session/attach_command/
+# resume_command on success, or cctrl_exit/cctrl_stderr/reason on failure.
+#
+# Role carry-forward: an orchestrator's successor is an orchestrator of the
+# same kind (repo; or fleet with --succeeds <this session>). An orchestrator
+# whose kind cannot be read gets --role orchestrator with no kind, so cctrl's
+# own ask rule decides (exit 78); this script never invents a kind. When the
+# role cannot be determined at all the launch is a plain worker, as before,
+# and spawn_role=unknown says so.
 cmd_spawn() {
   local wanted="${1:-}"
   [ $# -le 1 ] || die "usage: handoff.sh spawn [short-summary]"
@@ -671,20 +754,80 @@ cmd_spawn() {
   file="$(cmd_resolve "$wanted")" || return $?
   summary="$(summary_from_path "$file")"
 
-  local target spawn_msg before after new_session
+  local target spawn_msg before after new_session session agent json v
   target="${CCTRL_SESSION_TARGET:-}"
+  session="${CCTRL_SESSION_NAME:-}"
+  agent="${CCTRL_AGENT:-}"
   spawn_msg="resume from handoff ${summary}"
+
+  json="$(cctrl session current --json 2>/dev/null || true)"
+  if [ -n "$json" ] && command -v jq >/dev/null 2>&1; then
+    v="$(printf '%s' "$json" | jq -r '.session // empty' 2>/dev/null || true)"
+    [ -n "$v" ] && session="$v"
+    v="$(printf '%s' "$json" | jq -r '.agent // empty' 2>/dev/null || true)"
+    [ -n "$v" ] && agent="$v"
+  fi
+
+  local role role_err role_args=()
+  role_err="$(mktemp)"
+  role="$(spawn_role_for_session "$session" 2>"$role_err")"
+  case "$role" in
+    orchestrator:repo)
+      role_args=(--orch-kind repo --no-input) ;;
+    orchestrator:fleet)
+      role_args=(--orch-kind fleet --succeeds "$session" --no-input) ;;
+    orchestrator:)
+      role_args=(--role orchestrator --no-input) ;;
+  esac
+  case "$role" in
+    orchestrator:*)
+      case "$agent" in
+        claude|codex) role_args+=(--agent "$agent") ;;
+      esac ;;
+  esac
+  echo "spawn_role=${role}"
+  if [ "$role" = "unknown" ]; then
+    echo "spawn_role_note=role could not be determined ($(head -1 "$role_err")); launching a plain worker"
+  elif [ "$role" = "orchestrator:" ]; then
+    echo "spawn_role_note=orchestrator kind unknown; cctrl decides (no kind guessed)"
+  fi
+  rm -f "$role_err"
 
   before="$(mktemp)"
   after="$(mktemp)"
   cctrl_session_names > "$before"
 
   # Detached launch so the new agent loads the handoff and waits for the user.
-  if [ -n "$target" ]; then
-    cctrl start "$target" -d -m "$spawn_msg" >/dev/null 2>&1 || true
-  else
-    cctrl start "$(repo_root)" -d -m "$spawn_msg" >/dev/null 2>&1 || true
+  local start_dir out_file err_file rc=0 rc78=0
+  start_dir="$target"
+  [ -n "$start_dir" ] || start_dir="$(repo_root)"
+  out_file="$(mktemp)"
+  err_file="$(mktemp)"
+  cctrl start "$start_dir" -d ${role_args[@]+"${role_args[@]}"} -m "$spawn_msg" \
+    >"$out_file" 2>"$err_file" || rc=$?
+
+  if [ "$rc" -ne 0 ]; then
+    echo "spawn_ok=false"
+    echo "cctrl_exit=${rc}"
+    local first_err
+    first_err="$(head -1 "$err_file")"
+    case "$first_err" in
+      *needs-user-decision:\ orchestrator-kind*) rc78=1 ;;
+      *) rc78=0 ;;
+    esac
+    [ "$rc" -eq 78 ] && rc78=1
+    if [ "$rc78" -eq 1 ]; then
+      echo "reason=needs-user-decision: orchestrator-kind"
+      echo "action=ask the human which orchestrator kind (repo or fleet), then re-run cctrl start with that --orch-kind; do not retry with a guessed kind"
+    else
+      echo "reason=cctrl start exited ${rc}"
+    fi
+    sed 's/^/cctrl_stderr=/' "$err_file"
+    sed 's/^/cctrl_stdout=/' "$out_file"
+    rm -f "$before" "$after" "$out_file" "$err_file"
+    return 1
   fi
+  rm -f "$out_file" "$err_file"
 
   # Validate: poll briefly for a new managed session name to appear.
   new_session=""
@@ -698,6 +841,7 @@ cmd_spawn() {
 
   if [ -z "$new_session" ]; then
     echo "spawn_ok=false"
+    echo "cctrl_exit=0"
     echo "reason=no new cctrl session appeared after launch"
     return 1
   fi
@@ -725,6 +869,7 @@ case "${1:---help}" in
   list) shift; cmd_list "$@" ;;
   resolve) shift; cmd_resolve "$@" ;;
   resume) shift; cmd_resume "$@" ;;
+  restore) shift; cmd_restore "$@" ;;
   prune) shift; cmd_prune "$@" ;;
   write-anomaly) shift; cmd_write_anomaly "$@" ;;
   cctrl-status) shift; cmd_cctrl_status "$@" ;;

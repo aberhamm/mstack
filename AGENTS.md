@@ -1076,6 +1076,7 @@ bash skills/mstack-run/scripts/fixture-lint-smoke.sh  # pane-dependent plans blo
 bash skills/mstack-run/scripts/brief-content-smoke.sh # the shipped briefs still carry Rule 4's directives
 bash skills/mstack-run/scripts/amendment-repass-smoke.sh # a P2 amendment cannot reach ready un-re-checked
 bash skills/mstack-run/scripts/wrapup-ending-smoke.sh # wrap-up executes findings + the unconditional close-or-handoff ending
+bash skills/mstack-run/scripts/handoff-spawn-smoke.sh # spawn carries the orchestrator role; cctrl failures surface; restore
 bash skills/mstack-run/scripts/install-paths-smoke.sh # installed assets, adapters, and hooks
 bash skills/mstack-run/scripts/result-gate-smoke.sh   # Step 7a health-result parse, incl. PASS-WAIVED
 bash skills/mstack-run/scripts/waiver-smoke.sh        # waiver history rule (a)-(g), delta, hook, audit
