@@ -748,25 +748,34 @@ spawn_role_for_session() {
 # no role flag is passed (cctrl / the target shortcut decides) and
 # spawn_role=unknown says so. --orch-kind repo|fleet is the human's explicit
 # choice after an exit-78 ask; it overrides detection and forces orchestrator.
+# --succeeds <self> is added only when detection showed this session is the
+# fleet manager.
 cmd_spawn() {
-  local wanted="" kind_override="" spawn_usage
+  local wanted="" kind_override="" kind_seen=false spawn_usage
   spawn_usage="usage: handoff.sh spawn [short-summary] [--orch-kind repo|fleet]"
   while [ $# -gt 0 ]; do
     case "$1" in
-      --orch-kind)
-        [ $# -ge 2 ] || die "$spawn_usage"
-        kind_override="$2"; shift 2 ;;
-      --orch-kind=*) kind_override="${1#--orch-kind=}"; shift ;;
+      --orch-kind|--orch-kind=*)
+        [ "$kind_seen" = false ] || die "--orch-kind given more than once; $spawn_usage"
+        kind_seen=true
+        if [ "$1" = "--orch-kind" ]; then
+          [ $# -ge 2 ] || die "$spawn_usage"
+          kind_override="$2"; shift 2
+        else
+          kind_override="${1#--orch-kind=}"; shift
+        fi ;;
       -*) die "$spawn_usage" ;;
       *)
         [ -z "$wanted" ] || die "$spawn_usage"
         wanted="$1"; shift ;;
     esac
   done
-  case "$kind_override" in
-    ""|repo|fleet) ;;
-    *) die "invalid --orch-kind '$kind_override' (expected repo or fleet)" ;;
-  esac
+  if [ "$kind_seen" = true ]; then
+    case "$kind_override" in
+      repo|fleet) ;;
+      *) die "invalid --orch-kind '$kind_override' (expected repo or fleet)" ;;
+    esac
+  fi
   cctrl_available || die "spawn requires a cctrl-managed session"
 
   # Resolve (without deleting) the checkpoint so we fail early on a bad summary
@@ -789,21 +798,26 @@ cmd_spawn() {
     [ -n "$v" ] && agent="$v"
   fi
 
-  local role role_err role_args=()
+  # No die() below this point: temp files are created from here on.
+  local role detected role_err role_args=()
   role_err="$(mktemp)"
-  if [ -n "$kind_override" ]; then
-    # Explicit human choice (e.g. after an exit-78 ask): forces orchestrator.
-    role="orchestrator:${kind_override}"
-    [ "$kind_override" != "fleet" ] || [ -n "$session" ] \
-      || die "--orch-kind fleet needs the current session name for --succeeds"
-  else
-    role="$(spawn_role_for_session "$session" 2>"$role_err")"
-  fi
+  detected="$(spawn_role_for_session "$session" 2>"$role_err")"
+  role="$detected"
+  # Explicit human choice (e.g. after an exit-78 ask) forces orchestrator.
+  [ -z "$kind_override" ] || role="orchestrator:${kind_override}"
   case "$role" in
     orchestrator:repo)
       role_args=(--orch-kind repo --no-input) ;;
     orchestrator:fleet)
-      role_args=(--orch-kind fleet --succeeds "$session" --no-input) ;;
+      # --succeeds only for a session cctrl itself lists as the live fleet
+      # manager (detected orchestrator:fleet). A kindless orchestrator given
+      # --orch-kind fleet is not listed, so --succeeds <self> would be refused
+      # (exit 65); without it cctrl launches when no fleet manager is live.
+      if [ "$detected" = "orchestrator:fleet" ] && [ -n "$session" ]; then
+        role_args=(--orch-kind fleet --succeeds "$session" --no-input)
+      else
+        role_args=(--orch-kind fleet --no-input)
+      fi ;;
     orchestrator:)
       role_args=(--role orchestrator --no-input) ;;
     worker)
@@ -823,6 +837,7 @@ cmd_spawn() {
   else
     echo "spawn_role_source=detected"
   fi
+  [ -z "$kind_override" ] || echo "spawn_role_detected=${detected}"
   if [ "$role" = "unknown" ]; then
     echo "spawn_role_note=role could not be determined ($(head -1 "$role_err")); no role flag passed; cctrl/target shortcut decides the role"
   elif [ "$role" = "orchestrator:" ]; then

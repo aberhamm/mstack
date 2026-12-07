@@ -292,7 +292,8 @@ picked **Save + spawn fresh session**.
    <short-summary>` and then polls until a new managed session appears.
    The successor keeps this session's role (`spawn_role=`): a repo
    orchestrator spawns with `--orch-kind repo`, a fleet manager with
-   `--orch-kind fleet --succeeds <this session>`, a worker with
+   `--orch-kind fleet --succeeds <this session>` (`--succeeds` only when
+   this session is detected as the fleet manager), a worker with
    `--role worker`. `spawn_role=unknown` means the role could not be read
    and no role flag was passed (cctrl or the target shortcut decided); say
    so to the user.
@@ -302,6 +303,8 @@ picked **Save + spawn fresh session**.
      ask and re-run. Ask the user which kind (repo or fleet), then run
      `bash "$HANDOFF_HELPER" spawn <short-summary> --orch-kind <chosen>`.
      **Never guess a kind, and never hand-build `cctrl start`.**
+   - On `cctrl_exit=65` (e.g. another fleet manager is live): stop and ask
+     the user. Never set `CCTRL_ALLOW_SECOND_FLEET_MANAGER` to get past it.
    - On any other `spawn_ok=false`: tell the user the spawn did not come up,
      that **the current session is untouched**, and give them the manual
      resume command (`resume from handoff <short-summary>` in a new session).

@@ -165,11 +165,21 @@ has "$OUT" "spawn_role_source=override" "override source reported"
 has "$ARGS" "--orch-kind repo" "override repo kind passed"
 lacks "$ARGS" "--role worker" "override replaces detected worker"
 lacks "$ARGS" "--succeeds" "override repo has no succeeds"
+# Kindless orchestrator (the exit-78 case) + override fleet: cctrl does not
+# list this session as a live fleet manager, so --succeeds <self> would be
+# refused with exit 65. Must be --orch-kind fleet WITHOUT --succeeds.
 setup_case '"role":"orchestrator","orch_kind":null'
 run_spawn --orch-kind fleet
 [ "$RC" -eq 0 ] || fail "override fleet exited $RC: $OUT"
-has "$ARGS" "--orch-kind fleet --succeeds $SESSION" "override fleet flags"
-ok "--orch-kind override (repo, fleet + --succeeds)"
+has "$ARGS" "--orch-kind fleet" "override fleet kind passed"
+lacks "$ARGS" "--succeeds" "kindless orchestrator override fleet has no --succeeds"
+has "$OUT" "spawn_role_detected=orchestrator:" "override reports detected role"
+# A detected fleet manager keeps --succeeds even when the override is given.
+setup_case '"role":"orchestrator","orch_kind":"fleet"'
+run_spawn --orch-kind=fleet
+[ "$RC" -eq 0 ] || fail "override fleet on detected fleet exited $RC: $OUT"
+has "$ARGS" "--orch-kind fleet --succeeds $SESSION" "detected fleet keeps --succeeds"
+ok "--orch-kind override (repo; fleet without --succeeds unless detected fleet)"
 
 # 7c. invalid --orch-kind is rejected before cctrl start
 setup_case '"role":"worker"'
@@ -177,7 +187,17 @@ run_spawn --orch-kind manager
 [ "$RC" -ne 0 ] || fail "invalid --orch-kind accepted"
 has "$OUT" "invalid --orch-kind" "invalid kind message"
 [ ! -e "$FAKE/start.log" ] || fail "cctrl start called for invalid kind: $ARGS"
-ok "invalid --orch-kind rejected without cctrl start"
+setup_case '"role":"worker"'
+run_spawn --orch-kind=
+[ "$RC" -ne 0 ] || fail "empty --orch-kind= accepted"
+has "$OUT" "invalid --orch-kind" "empty kind rejected as invalid"
+[ ! -e "$FAKE/start.log" ] || fail "cctrl start called for empty kind: $ARGS"
+setup_case '"role":"worker"'
+run_spawn --orch-kind repo --orch-kind fleet
+[ "$RC" -ne 0 ] || fail "repeated --orch-kind accepted"
+has "$OUT" "given more than once" "repeated kind is a usage error"
+[ ! -e "$FAKE/start.log" ] || fail "cctrl start called for repeated kind: $ARGS"
+ok "invalid, empty and repeated --orch-kind rejected without cctrl start"
 
 # 8. restore
 H="$REPO/.mstack/handoffs"
