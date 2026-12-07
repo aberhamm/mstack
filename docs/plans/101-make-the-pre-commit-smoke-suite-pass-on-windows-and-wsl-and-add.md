@@ -118,8 +118,9 @@ oracle, so be specific):
       `seam-check-smoke`. It takes one optional flag, `--metadata`, which
       also runs `ruby bin/mstack-metadata-check`. Before running anything it
       checks for `jq` (and `ruby` with `--metadata`); a missing tool exits 1
-      with one line naming each missing tool and the `MSTACK_SKIP_SMOKE=1`
-      bypass, and no suite runs. Otherwise it runs each suite exactly as the
+      with one line naming each missing tool, the environment it is missing
+      from (WSL when the WSL_DISTRO_NAME variable is set, else `uname -s`), and the
+      `MSTACK_SKIP_SMOKE=1` bypass, and no suite runs. Otherwise it runs each suite exactly as the
       hook does today (repository-local git variables unset,
       `GIT_ALLOW_PROTOCOL=file`), prints the existing
       `<suite>.sh FAILED` line plus the last 15 log lines for each failure,
@@ -168,7 +169,7 @@ oracle, so be specific):
       result-gate and waiver guards) exits nonzero with a
       `[<suite>] FAIL: jq not found ... NOT VERIFIED` line when jq is not on
       PATH. health-score no longer exits 0 on a missing jq. `waiver-smoke`'s
-      L3 block (which already hides jq from PATH for result-gate and waiver)
+      L3 block (`waiver-smoke.sh:510-520`, which already hides jq from PATH for result-gate and waiver)
       covers all eight suites and asserts both the nonzero exit and the
       `jq not found` line, so a suite failing for some other reason does not
       count as guarded.
@@ -178,6 +179,14 @@ oracle, so be specific):
       hook without `MSTACK_SKIP_SMOKE`. Record the wall time of the
       delegated run in the Implementation Notes (the fresh-clone WSL baseline
       is 160 s; the `/mnt/c` run is unmeasured).
+- [ ] `bin/mstack-hook-isolation-smoke` copies `repo-smoke.sh` into its
+      fixture next to the hook and still passes: the detached-worktree commit
+      runs the stub suite through the runner and leaves the primary repo's
+      metadata unchanged.
+- [ ] AGENTS.md's smoke-suite block and
+      `docs/rules/development-commands-detail.md` no longer list suites one
+      by one; they point at `bash skills/mstack-run/scripts/repo-smoke.sh`,
+      name jq as required, and describe the WSL delegation under Git Bash.
 
 ## Design
 
@@ -281,6 +290,39 @@ can do; they should say so instead of failing an assertion.
   already returns early when `skills/mstack-run/scripts` is absent, so the
   delegation code never runs there.
 
+**Hook isolation smoke:** `bin/mstack-hook-isolation-smoke` copies only
+the hook into a detached-worktree fixture with a stub
+`script-mode-smoke.sh`. Once the hook calls `repo-smoke.sh`, that fixture
+has no runner and the commit is refused. Copy
+`skills/mstack-run/scripts/repo-smoke.sh` into the fixture as well; the
+runner's skip-missing-suite rule (kept from today's loop) then runs only the
+stub, and the stub's `GIT_DIR`/`GIT_INDEX_FILE` assertions now prove the
+runner's scrubbing. The runner's jq preflight applies there too, so the
+isolation smoke also needs jq.
+
+**Other suite-list copies:** AGENTS.md (the "smoke suites" block) and
+`docs/rules/development-commands-detail.md` describe the suites; AGENTS.md
+lists them one by one and already drifts from the hook (no `hook-env-smoke`,
+no `seam-check-smoke`). Replace that list with the single runner command so
+the "only copy" criterion holds.
+
+**Re-checkout ordering:** the re-checkout reads `.gitattributes` from the
+working tree. Never stash it and never run the re-checkout before it exists:
+a stash removes it, the reset then re-applies `core.autocrlf=true`, and the
+tree comes back CRLF. `git rm -r --cached .` turns `.gitattributes` into an
+untracked file, which `git reset --hard` leaves in place.
+
+**Where checks run:** under Git Bash the full suite takes over an hour, so
+every `[cmd]`/`[assert]` in Verification that runs a smoke suite or
+`repo-smoke.sh` runs in WSL against this checkout (from Git Bash:
+`wsl.exe -e bash -lc 'cd "$1" && <check>' _ "$(wsl.exe wslpath -a "$PWD" | tr -d '\r')"`).
+Only the `git ls-files --eol` check and the Git Bash manual line run under
+Git Bash.
+
+**Coupling with plan 068:** 068 registers `misc-scripts-smoke` and the
+`handoff.sh self-test` in the hook's suite loop, which this plan removes.
+Whichever plan lands second registers them in `repo-smoke.sh` instead.
+
 **Files expected to change:**
 
 - `.gitattributes`: new, `* text=auto eol=lf`.
@@ -303,6 +345,10 @@ can do; they should say so instead of failing an assertion.
 - `skills/mstack-run/scripts/{health-reach,premise-lint,rule-toggle,fixture-lint,amendment-repass,health-score}-smoke.sh`:
   explicit jq guard; health-score's skip becomes a failure.
 - `skills/mstack-run/scripts/waiver-smoke.sh`: L3 covers all eight suites.
+- `bin/mstack-hook-isolation-smoke`: fixture also copies `repo-smoke.sh`.
+- `AGENTS.md`: smoke-suite block points at `repo-smoke.sh`.
+- `docs/rules/development-commands-detail.md`: runner, jq requirement,
+  WSL delegation.
 - `CHANGELOG.md`: entry.
 
 **Out of scope:**
@@ -316,17 +362,22 @@ can do; they should say so instead of failing an assertion.
 - Making the hook prefer the checkout's own `review-gate.sh` over an installed
   copy in the source repo.
 - Changing the suite list beyond adding seam-check-smoke.
+- Running `./setup`. `docs/rules/development-commands-detail.md` forbids
+  routine setup runs from a development checkout; refreshing the installed
+  copies to LF is a maintainer step after merge (the last manual check).
 
 ## Tasks
 
 1. Add `.gitattributes` with `* text=auto eol=lf`. Confirm
    `git add --renormalize . && git status --porcelain` shows only
    `.gitattributes` (index already LF).
-2. On the Windows checkout, with a clean tree (commit or stash first, never
-   discard uncommitted work), rewrite the working tree from the index:
-   `git rm -r --cached -q . && git reset -q --hard HEAD`, then confirm
+2. Before any other edit, on the Windows checkout, rewrite the working tree
+   from the index. Precondition: `git status --porcelain` lists only
+   `.gitattributes`; otherwise stop and report (never stash, never discard
+   uncommitted work). Run `git rm -r --cached -q . && git reset -q --hard HEAD`,
+   then `git add .gitattributes`, and confirm
    `git ls-files --eol | grep -c w/crlf` prints 0 and WSL
-   `git -C /mnt/c/.../mstack status --porcelain` is empty.
+   `git -C /mnt/c/.../mstack status --porcelain` shows only `.gitattributes`.
 3. Change `repo_root` in `lib.sh` to return `$(cd "$top" && pwd)`.
 4. Audit every `git rev-parse --show-toplevel` / `--git-dir` use and every
    `/*` absolute-path `case` under `skills/`, `bin/`, and the four hook
@@ -342,19 +393,25 @@ can do; they should say so instead of failing an assertion.
    prints `jq not found`.
 7. Write `repo-smoke.sh` (preflight, `--metadata`, suite list with
    `seam-check-smoke`, runner moved from the hook). Rewrite
-   `_mstack_repo_smoke` in `.githooks/pre-commit` to call it natively or
-   through WSL, then copy the file to `skills/mstack-run/hooks/pre-commit`;
-   copy the pre-push edits the same way.
+   `_mstack_repo_smoke` in the shipped source
+   `skills/mstack-run/hooks/pre-commit` to call it natively or through WSL,
+   then copy the file to `.githooks/pre-commit`; make the pre-push edits the
+   same way. Update `bin/mstack-hook-isolation-smoke` to copy the runner into
+   its fixture.
 8. Run the Git Bash checks on the Windows checkout, `repo-smoke.sh` in WSL on
    a fresh clone and on `/mnt/c`, and a real Git Bash commit through the
    hook; fix anything still failing that is caused by the platform rather
    than by a real defect.
-9. Re-run `MSTACK_LINK_MODE=copy ./setup` on Windows so the installed copies
-   pick up LF. Add the CHANGELOG entry.
+9. Replace AGENTS.md's smoke-suite list with the runner command, update
+   `docs/rules/development-commands-detail.md`, and add the CHANGELOG entry.
+   Do not run `./setup`.
 
 ## Verification
 
 Checks:
+
+Smoke-suite and `repo-smoke.sh` checks run in WSL against this checkout (see
+Design, "Where checks run"); the rest are shell-neutral.
 
 - [cmd] `test -f .gitattributes && grep -qx '\* text=auto eol=lf' .gitattributes`
 - [assert] `git ls-files --eol | grep -c 'w/crlf'` outputs `0`
@@ -374,6 +431,7 @@ Checks:
   `L3:` and `when jq is missing` on its L3 ok line, covering all eight
   jq-guarded suites
 - [cmd] `bash skills/mstack-run/scripts/repo-smoke.sh`
+- [cmd] `bash bin/mstack-hook-isolation-smoke`
 - [manual] In Windows Git Bash on the Windows checkout: review-gate-smoke,
   pick-next-smoke, and hook-chain-smoke pass; install-paths-smoke passes, or
   fails with the named symlink line when native symlinks are not permitted.
@@ -382,8 +440,9 @@ Checks:
 - [manual] From Git Bash, a commit that stages a `.sh` file runs the suite in
   WSL and is accepted without `MSTACK_SKIP_SMOKE`; with `wsl.exe` hidden
   from PATH, the same commit is refused with the one-line WSL message.
-- [manual] After `MSTACK_LINK_MODE=copy ./setup` on Windows,
-  `file ~/.claude/skills/mstack-run/scripts/install-paths.sh` reports no CRLF.
+- [manual] Maintainer, after merge: `MSTACK_LINK_MODE=copy ./setup` on
+  Windows, then `file ~/.claude/skills/mstack-run/scripts/install-paths.sh`
+  reports no CRLF.
 
 <!--
 ## Implementation Notes
