@@ -2,7 +2,7 @@
 id: 068
 title: Small-script correctness sweep with smoke coverage
 status: pending
-blocked-by: []
+blocked-by: [101]
 priority: 26
 goal: audit-remediation-roadmap
 allows-migrations: false
@@ -66,10 +66,11 @@ behaviors, wired into the same CI surface as the existing suites.
       sourced from lib.sh, health-reach exact-match (declared file vs
       same-suffix sibling).
 - [ ] `misc-scripts-smoke.sh` AND the existing `handoff.sh self-test` (which
-      passes today but is invisible to CI) are registered in AGENTS.md's smoke
-      list (~lines 491-497) and in the pre-commit hook loop
-      (`skills/mstack-run/hooks/pre-commit:62` + the `.githooks/pre-commit`
-      copy).
+      passes today but is invisible to CI) are registered in the suite list
+      of `skills/mstack-run/scripts/repo-smoke.sh`, the single runner plan
+      101 creates; the hooks and AGENTS.md no longer carry a suite list.
+      `handoff.sh self-test` takes an argument, so it runs as its own step
+      after the `<name>.sh` loop with the same environment scrubbing.
 
 ## Design
 
@@ -80,11 +81,11 @@ requires adding the standard `SCRIPT_DIR` + `source "$SCRIPT_DIR/lib.sh"`
 preamble used by checkpoint.sh/status.sh; lib.sh is side-effect-free to
 source. The new smoke suite follows the existing pattern (self-contained, deterministic,
 seconds to run, exits nonzero on first failure) using temp fixtures under
-`mktemp -d`. The hook edit goes to the SHIPPED SOURCE
-`skills/mstack-run/hooks/pre-commit` first, then is copied to
-`.githooks/pre-commit` (per AGENTS.md — an edit made only in `.githooks/` is
-clobbered by `mstack-init`/`setup`). The new script must be committed
-executable: `chmod +x` + `git update-index --chmod=+x`.
+`mktemp -d`. Suites are registered in `repo-smoke.sh` only (plan 101 moved
+the list out of both hook copies and AGENTS.md), so this plan does not edit
+the hooks. The full delegated run must stay under plan 101's 300 s WSL
+limit; record the WSL wall time after adding the suites. The new script must
+be committed executable: `chmod +x` + `git update-index --chmod=+x`.
 
 Testing approach: unit-only
 
@@ -98,8 +99,8 @@ Testing approach: unit-only
 - `skills/mstack-run/scripts/review-gate.sh`: exclude `.mstack/pre-dirty-*.txt`
   from stray set
 - `skills/mstack-run/scripts/misc-scripts-smoke.sh`: NEW smoke suite
-- `skills/mstack-run/hooks/pre-commit` + `.githooks/pre-commit`: register suites
-- `AGENTS.md`: smoke list additions
+- `skills/mstack-run/scripts/repo-smoke.sh`: register `misc-scripts-smoke`
+  and `handoff.sh self-test`
 
 **Out of scope:** `learnings.sh` — existing plan 044 deletes that whole file;
 fixing its bugs first is wasted work. The `pick-next.sh` copies of
@@ -117,8 +118,8 @@ done by the time this runs (if not, leave a TODO comment, don't edit).
    status.sh), relying on the sourced lib.sh copy.
 4. Write `misc-scripts-smoke.sh` pinning the four fixed behaviors; chmod +x
    and `git update-index --chmod=+x`.
-5. Register `misc-scripts-smoke` and `handoff.sh self-test` in the hook source
-   loop, copy to `.githooks/pre-commit`, and update AGENTS.md's smoke list.
+5. Register `misc-scripts-smoke` and `handoff.sh self-test` in
+   `repo-smoke.sh` and run it in WSL; note the wall time.
 6. Run all smoke suites plus `bash -n` and `shellcheck` over changed scripts.
 
 ## Verification
@@ -135,7 +136,8 @@ Checks:
 - [cmd] `grep -q 'EXIT_STALE_SEAM=20' skills/mstack-run/scripts/lib.sh`
 - [cmd] `bash skills/mstack-run/scripts/verify-lint-smoke.sh`
 - [cmd] `bash skills/mstack-run/scripts/wrapup-scan-smoke.sh`
-- [cmd] `grep -q 'misc-scripts-smoke' skills/mstack-run/hooks/pre-commit && grep -q 'misc-scripts-smoke' .githooks/pre-commit && grep -q 'misc-scripts-smoke' AGENTS.md`
+- [cmd] `grep -q 'misc-scripts-smoke' skills/mstack-run/scripts/repo-smoke.sh && grep -q 'self-test' skills/mstack-run/scripts/repo-smoke.sh`
+- [cmd] `bash skills/mstack-run/scripts/repo-smoke.sh` (in WSL, per plan 101)
 - [cmd] `! grep -n 'normalize_id()' skills/mstack-run/scripts/status.sh`
 - [cmd] `bash -n skills/mstack-run/scripts/*.sh`
 

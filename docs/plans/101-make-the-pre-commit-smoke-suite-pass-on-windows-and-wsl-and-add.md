@@ -142,6 +142,12 @@ oracle, so be specific):
       `wslpath` fails, the commit is refused with one line naming WSL and the
       `MSTACK_SKIP_SMOKE=1` bypass. A staged set that touches no executable
       surface and no SKILL.md never invokes `wsl.exe`.
+- [ ] The delegated WSL run is capped at 300 s: inside WSL the hook runs
+      `timeout --kill-after=10 <limit> bash <runner> ...`. On exit 124 or 137 the
+      commit is refused with one line naming the limit in seconds and the
+      `MSTACK_SKIP_SMOKE=1` bypass, followed by the runner's last output
+      lines. The limit lives in one named variable in the hook
+      (new variable MSTACK_WSL_SMOKE_LIMIT=300, not read from the environment).
 - [ ] `repo_root` in `lib.sh` returns the root in the same form as `pwd`
       (`/c/...` or `/tmp/...` under Git Bash, unchanged on Linux and macOS).
       Every script under `skills/` that strips or prepends a root to a
@@ -178,7 +184,8 @@ oracle, so be specific):
       real commit from Git Bash that stages a `.sh` file goes through the
       hook without `MSTACK_SKIP_SMOKE`. Record the wall time of the
       delegated run in the Implementation Notes (the fresh-clone WSL baseline
-      is 160 s; the `/mnt/c` run is unmeasured).
+      is 160 s; the `/mnt/c` run is unmeasured). If the `/mnt/c` run takes
+      longer than 300 s, stop and report the time; do not raise the limit.
 - [ ] `bin/mstack-hook-isolation-smoke` copies `repo-smoke.sh` into its
       fixture next to the hook and still passes: the detached-worktree commit
       runs the stub suite through the runner and leaves the primary repo's
@@ -209,7 +216,11 @@ process creation under MSYS (each suite forks thousands of short-lived
 `git`, `sed`, `awk` processes), not anything the suites can fix. A 60-plus
 minute pre-commit run would be bypassed every time, which is the exact
 failure this plan exists to remove. WSL runs the same suites in about 160 s,
-and the maintainer already uses WSL on this laptop.
+and the maintainer already uses WSL on this laptop. The 300 s cap (chosen by
+the maintainer 2026-12-07) keeps a hung suite or a slow `/mnt/c` from
+turning the commit into the same long wait; it is fixed in the hook rather
+than configurable, and it applies only to the delegated run (macOS lacks
+GNU `timeout`, and native Linux runs are not slow).
 
 **Why run WSL against the Windows checkout through `/mnt/c`, not a copy:**
 the suites exercise the working tree, so the delegated run must see the same
@@ -272,6 +283,11 @@ can do; they should say so instead of failing an assertion.
 - `wsl.exe` writes its own errors (no distro installed, WSL disabled) as
   UTF-16; strip NULs (`tr -d '\0'`) before echoing them so the refusal line
   is readable.
+- `timeout` puts itself in a new process group and signals the whole group,
+  so suites' child processes die with the runner; `--kill-after=10` covers a
+  suite that traps TERM. Exit 124 (TERM) and 137 (KILL) both mean the limit
+  was hit; any other nonzero status is a suite failure and is reported as
+  today.
 - Git exports repository-local variables to hooks; Windows variables do not
   cross into WSL unless listed in `WSLENV`, and the runner unsets them anyway.
   Pass `MSTACK_SKILL_DIR` and `GIT_ALLOW_PROTOCOL` on the `bash -c` command
@@ -319,9 +335,9 @@ every `[cmd]`/`[assert]` in Verification that runs a smoke suite or
 Only the `git ls-files --eol` check and the Git Bash manual line run under
 Git Bash.
 
-**Coupling with plan 068:** 068 registers `misc-scripts-smoke` and the
-`handoff.sh self-test` in the hook's suite loop, which this plan removes.
-Whichever plan lands second registers them in `repo-smoke.sh` instead.
+**Coupling with plan 068:** 068 is `blocked-by: [101]` (set 2026-12-07), so
+it lands second and registers `misc-scripts-smoke` and `handoff.sh
+self-test` in `repo-smoke.sh`. This plan does not register them.
 
 **Files expected to change:**
 
@@ -421,6 +437,7 @@ Design, "Where checks run"); the rest are shell-neutral.
   `100755`
 - [cmd] `grep -q 'seam-check-smoke' skills/mstack-run/scripts/repo-smoke.sh`
 - [assert] `grep -c 'script-mode-smoke' .githooks/pre-commit` outputs `0`
+- [assert] `grep -c 'MSTACK_WSL_SMOKE_LIMIT=300' skills/mstack-run/hooks/pre-commit` outputs `1`
 - [assert] `d=$(mktemp -d); for t in bash dirname basename cat; do ln -s "$(command -v $t)" "$d/$t"; done; PATH="$d" bash skills/mstack-run/scripts/repo-smoke.sh; echo "rc=$?"`
   outputs `jq` on the refusal line and `rc=1`
 - [cmd] `bash skills/mstack-run/scripts/review-gate-smoke.sh`
@@ -440,6 +457,11 @@ Design, "Where checks run"); the rest are shell-neutral.
 - [manual] From Git Bash, a commit that stages a `.sh` file runs the suite in
   WSL and is accepted without `MSTACK_SKIP_SMOKE`; with `wsl.exe` hidden
   from PATH, the same commit is refused with the one-line WSL message.
+- [manual] From Git Bash, with `MSTACK_WSL_SMOKE_LIMIT` temporarily edited to
+  `5` in `.githooks/pre-commit` only, the same commit is refused with the
+  limit line (naming 5 s) and no WSL suite process is left running
+  (`wsl.exe -e pgrep -f repo-smoke` prints nothing); restore with
+  `git checkout .githooks/pre-commit`.
 - [manual] Maintainer, after merge: `MSTACK_LINK_MODE=copy ./setup` on
   Windows, then `file ~/.claude/skills/mstack-run/scripts/install-paths.sh`
   reports no CRLF.

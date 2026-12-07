@@ -50,6 +50,10 @@ confusing message rather than a wrong one — not a safety hole.
 - [ ] `review-gate-smoke.sh` gains cases for part (a) and for the absorbed
       `assert-committed` / `assert-work-committed` regressions (see the Triage
       amendment), and all suites pass.
+- [ ] `review-gate.sh required <plan>` exits nonzero and prints nothing on
+      stdout when `<plan>` does not resolve (part (c), see the 2026-12-07
+      amendment). `cleared` and `assert-completable` on an unresolvable plan
+      also exit nonzero, as they do today.
 
 **Deferred, do NOT implement here:** token validation in `cmd_required` /
 `_raw_required`. It is preserved in the Design section below for whoever
@@ -65,6 +69,14 @@ after `mv`, re-read with `review_entries "$abs"` and grep for the exact
 if absent. Two independent signals — the awk's own accounting and an
 end-to-end read-back — so neither is a single point of silent failure
 (AGENTS.md plan-045 doctrine).
+
+For (c): in `main`, resolve the target into a local before calling the
+command, `target="$(_read_target "$1")" || exit 1`, for the `required`,
+`cleared` and `assert-completable` branches (`review-gate.sh:1169-1185`).
+Today each branch passes `"$(_read_target "$1")"` straight into the call, so
+`die` only exits the substitution subshell and the command runs with an
+empty path. Declare the local on its own line (`local target`) so the
+assignment's status is not masked by `local`.
 
 For (b) — **DEFERRED, retained as the design for whoever reopens it; do not
 implement it in this plan.** Note the propagation caveat below is the reason
@@ -97,7 +109,7 @@ Testing approach: unit-only
 **Files expected to change:**
 
 - `skills/mstack-run/scripts/review-gate.sh`: awk END guard + read-back in
-  `cmd_record`; token validation in `cmd_required`/`_raw_required`.
+  `cmd_record`; target resolution checked in `main` (part (c)).
 - `skills/mstack-run/scripts/review-gate-smoke.sh`: new cases.
 
 **Out of scope:** the downgrade-detection laundering hole (plan 059), audit
@@ -118,7 +130,11 @@ change to `record`'s replace-in-place semantics (plan 062 owns supersession).
    amendment — `assert-committed` (exempt with no reviews entry, exit 25 when a
    recorded verdict sits dirty) and `assert-work-committed` (exit 28 on
    plan-attributable dirt, fail-closed on a missing baseline).
-5. Run the full smoke set and shell lint.
+5. Part (c): resolve the target into a checked local in `main` for
+   `required`, `cleared` and `assert-completable`, and add smoke cases whose
+   labels contain `unresolvable`: each of the three against a plan id that
+   does not exist exits nonzero, and `required` prints nothing on stdout.
+6. Run the full smoke set and shell lint.
 
 ## Verification
 
@@ -130,7 +146,8 @@ Checks:
 - [cmd] `bash skills/mstack-run/scripts/hook-chain-smoke.sh`
 - [cmd] `bash skills/mstack-run/scripts/script-mode-smoke.sh`
 - [assert] `grep -c "verify-after-write" skills/mstack-run/scripts/review-gate.sh` — the post-mv read-back die exists (note: a grep on `printed` would be vacuous — that flag already appears 3x pre-implementation)
-- [assert] `bash skills/mstack-run/scripts/review-gate-smoke.sh 2>&1 | grep -i "unclosed\|assert-committed\|assert-work-committed"` — the part-(a) and absorbed-regression cases run. Deliberately does NOT grep for "invalid token" / "security": that is deferred part (b), and a check naming output this plan will never produce is a check that can only fail.
+- [assert] `bash skills/mstack-run/scripts/review-gate-smoke.sh 2>&1 | grep -i "unclosed\|assert-committed\|assert-work-committed\|unresolvable"` — the part-(a), part-(c) and absorbed-regression cases run. Deliberately does NOT grep for "invalid token" / "security": that is deferred part (b), and a check naming output this plan will never produce is a check that can only fail.
+- [assert] `bash skills/mstack-run/scripts/review-gate.sh required 999999; echo "rc=$?"` prints `error: cannot resolve plan: 999999` on stderr and a nonzero `rc=`, with nothing on stdout.
 
 ## Backlog amendment (2026-07-31)
 
@@ -172,3 +189,21 @@ verdict sits dirty) and `assert-work-committed` (exit 28 on plan-attributable
 dirt, fail-closed on a missing baseline file). The pre-push rejection paths from
 063 are NOT carried — this workflow does no automatic push, so they are the
 least-exercised code in the enforcement layer.
+
+## Scope amendment (2026-12-07)
+
+ABSORBS part (c), found during the plan-doctor run on plan 101.
+`review-gate.sh required <plan>` fails open when the plan does not resolve:
+reproduced 2026-12-07 on HEAD `903a1a5`, `review-gate.sh required 999`
+prints `error: cannot resolve plan: 999` on stderr, nothing on stdout, and
+exits 0, which a caller reads as "no reviews required". Cause:
+`main` calls `cmd_required "$(_read_target "$1")"`; `_read_target`'s `die`
+exits only the command-substitution subshell, and `cmd_required` then runs
+with an empty path, where `fm_get ... || true` yields an empty set.
+
+`cleared` and `assert-completable` share the call pattern but already fail
+closed (an empty path never clears and fails the `[ -f ]` check). They get
+the same fix so the pattern cannot fail open again through a future edit.
+The `assert-completable` gate itself was never affected. On Windows the same
+symptom appears for every plan through the doubled-path bug in `repo_root`;
+plan 101 fixes that cause, this part fixes the fail-open response to it.
