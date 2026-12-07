@@ -292,18 +292,21 @@ picked **Save + spawn fresh session**.
    <short-summary>` and then polls until a new managed session appears.
    The successor keeps this session's role (`spawn_role=`): a repo
    orchestrator spawns with `--orch-kind repo`, a fleet manager with
-   `--orch-kind fleet --succeeds <this session>`, a worker as a plain worker.
-   `spawn_role=unknown` means the role could not be read and a plain worker
-   was launched; say so to the user.
+   `--orch-kind fleet --succeeds <this session>`, a worker with
+   `--role worker`. `spawn_role=unknown` means the role could not be read
+   and no role flag was passed (cctrl or the target shortcut decided); say
+   so to the user.
 
-   - On `spawn_ok=false`: tell the user the spawn did not come up, that **the
-     current session is untouched**, and give them the manual resume command
-     (`resume from handoff <short-summary>` in a new session). Relay
-     `cctrl_exit` and any `cctrl_stderr=` lines. Stop here — do not offer to
-     close anything.
-   - On `reason=needs-user-decision: orchestrator-kind` (cctrl exit 78): ask
-     the user which kind (repo or fleet) and re-run `cctrl start` with that
-     `--orch-kind`. **Never guess a kind or retry without asking.**
+   - On `reason=needs-user-decision: orchestrator-kind` (cctrl exit 78,
+     nothing was launched): this is the one `spawn_ok=false` case where you
+     ask and re-run. Ask the user which kind (repo or fleet), then run
+     `bash "$HANDOFF_HELPER" spawn <short-summary> --orch-kind <chosen>`.
+     **Never guess a kind, and never hand-build `cctrl start`.**
+   - On any other `spawn_ok=false`: tell the user the spawn did not come up,
+     that **the current session is untouched**, and give them the manual
+     resume command (`resume from handoff <short-summary>` in a new session).
+     Relay `cctrl_exit` and any `cctrl_stderr=` lines. Stop here — do not
+     offer to close anything.
    - If the new session came up wrong (e.g. wrong role) and already consumed
      the checkpoint, `bash "$HANDOFF_HELPER" restore <short-summary>` moves
      the newest consumed copy back to active (it refuses if an active one

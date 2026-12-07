@@ -22,7 +22,8 @@ Commands:
   prune [--all-projects]      Delete active/consumed checkpoints older than 7 days
   write-anomaly <reason>      Write an anomaly handoff from execution manifest
   cctrl-status                Report whether a cctrl spawn handoff is available
-  spawn [short-summary]       Spawn a detached cctrl session to resume a handoff
+  spawn [short-summary] [--orch-kind repo|fleet]
+                              Spawn a detached cctrl session to resume a handoff
   close-self [grace-seconds]  Close the current cctrl session (default grace)
   self-test                   Run fixture-based tests
 EOF
@@ -300,9 +301,11 @@ cmd_restore() {
   [ $# -eq 1 ] && [ -n "$wanted" ] || die "usage: handoff.sh restore <short-summary>"
   project="$(current_project_list)"
   hdir="$(handoff_dir_for_project "$project")"
-  active="$(resolve_by_summary "$project" "$wanted" 2>/dev/null || true)"
-  if [ -n "$active" ]; then
-    echo "An active handoff checkpoint matching '$wanted' already exists: $active" >&2
+  # Any active match refuses, including an ambiguous one (exit 3, no stdout).
+  local active_rc=0
+  active="$(resolve_by_summary "$project" "$wanted" 2>/dev/null)" || active_rc=$?
+  if [ -n "$active" ] || [ "$active_rc" -eq 3 ]; then
+    echo "An active handoff checkpoint matching '$wanted' already exists${active:+: $active}" >&2
     return 3
   fi
   tmp="$(mktemp)"
@@ -740,12 +743,30 @@ spawn_role_for_session() {
 # Role carry-forward: an orchestrator's successor is an orchestrator of the
 # same kind (repo; or fleet with --succeeds <this session>). An orchestrator
 # whose kind cannot be read gets --role orchestrator with no kind, so cctrl's
-# own ask rule decides (exit 78); this script never invents a kind. When the
-# role cannot be determined at all the launch is a plain worker, as before,
-# and spawn_role=unknown says so.
+# own ask rule decides (exit 78); this script never invents a kind. A worker
+# passes --role worker explicitly. When the role cannot be determined at all
+# no role flag is passed (cctrl / the target shortcut decides) and
+# spawn_role=unknown says so. --orch-kind repo|fleet is the human's explicit
+# choice after an exit-78 ask; it overrides detection and forces orchestrator.
 cmd_spawn() {
-  local wanted="${1:-}"
-  [ $# -le 1 ] || die "usage: handoff.sh spawn [short-summary]"
+  local wanted="" kind_override="" spawn_usage
+  spawn_usage="usage: handoff.sh spawn [short-summary] [--orch-kind repo|fleet]"
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --orch-kind)
+        [ $# -ge 2 ] || die "$spawn_usage"
+        kind_override="$2"; shift 2 ;;
+      --orch-kind=*) kind_override="${1#--orch-kind=}"; shift ;;
+      -*) die "$spawn_usage" ;;
+      *)
+        [ -z "$wanted" ] || die "$spawn_usage"
+        wanted="$1"; shift ;;
+    esac
+  done
+  case "$kind_override" in
+    ""|repo|fleet) ;;
+    *) die "invalid --orch-kind '$kind_override' (expected repo or fleet)" ;;
+  esac
   cctrl_available || die "spawn requires a cctrl-managed session"
 
   # Resolve (without deleting) the checkpoint so we fail early on a bad summary
@@ -770,7 +791,14 @@ cmd_spawn() {
 
   local role role_err role_args=()
   role_err="$(mktemp)"
-  role="$(spawn_role_for_session "$session" 2>"$role_err")"
+  if [ -n "$kind_override" ]; then
+    # Explicit human choice (e.g. after an exit-78 ask): forces orchestrator.
+    role="orchestrator:${kind_override}"
+    [ "$kind_override" != "fleet" ] || [ -n "$session" ] \
+      || die "--orch-kind fleet needs the current session name for --succeeds"
+  else
+    role="$(spawn_role_for_session "$session" 2>"$role_err")"
+  fi
   case "$role" in
     orchestrator:repo)
       role_args=(--orch-kind repo --no-input) ;;
@@ -778,6 +806,10 @@ cmd_spawn() {
       role_args=(--orch-kind fleet --succeeds "$session" --no-input) ;;
     orchestrator:)
       role_args=(--role orchestrator --no-input) ;;
+    worker)
+      # Explicit, so a target shortcut that defaults to orchestrator cannot
+      # silently promote a worker's successor.
+      role_args=(--role worker) ;;
   esac
   case "$role" in
     orchestrator:*)
@@ -786,8 +818,13 @@ cmd_spawn() {
       esac ;;
   esac
   echo "spawn_role=${role}"
+  if [ -n "$kind_override" ]; then
+    echo "spawn_role_source=override"
+  else
+    echo "spawn_role_source=detected"
+  fi
   if [ "$role" = "unknown" ]; then
-    echo "spawn_role_note=role could not be determined ($(head -1 "$role_err")); launching a plain worker"
+    echo "spawn_role_note=role could not be determined ($(head -1 "$role_err")); no role flag passed; cctrl/target shortcut decides the role"
   elif [ "$role" = "orchestrator:" ]; then
     echo "spawn_role_note=orchestrator kind unknown; cctrl decides (no kind guessed)"
   fi
@@ -818,7 +855,7 @@ cmd_spawn() {
     [ "$rc" -eq 78 ] && rc78=1
     if [ "$rc78" -eq 1 ]; then
       echo "reason=needs-user-decision: orchestrator-kind"
-      echo "action=ask the human which orchestrator kind (repo or fleet), then re-run cctrl start with that --orch-kind; do not retry with a guessed kind"
+      echo "action=ask the human which orchestrator kind (repo or fleet), then re-run: handoff.sh spawn ${summary} --orch-kind <chosen>; never guess a kind and never hand-build cctrl start"
     else
       echo "reason=cctrl start exited ${rc}"
     fi

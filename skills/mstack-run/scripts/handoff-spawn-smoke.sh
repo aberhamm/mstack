@@ -75,7 +75,7 @@ run_spawn() {
   local rc=0
   OUT="$(cd "$REPO" && PATH="$BIN:$PATH" FAKE_CCTRL_DIR="$FAKE" \
     CCTRL_SESSION_NAME="$SESSION" CCTRL_SESSION_TARGET="@comet" CCTRL_AGENT=claude \
-    bash "$HANDOFF" spawn comet-orch 2>&1)" || rc=$?
+    bash "$HANDOFF" spawn comet-orch "$@" 2>&1)" || rc=$?
   RC="$rc"
   ARGS="$(cat "$FAKE/start.log" 2>/dev/null || true)"
 }
@@ -106,10 +106,10 @@ setup_case '"role":"worker","orch_kind":null'
 run_spawn
 [ "$RC" -eq 0 ] || fail "worker spawn exited $RC: $OUT"
 has "$OUT" "spawn_role=worker" "worker role reported"
+has "$ARGS" "--role worker" "worker role passed explicitly"
 lacks "$ARGS" "--orch-kind" "worker has no kind"
-lacks "$ARGS" "--role" "worker has no role flag"
 lacks "$ARGS" "--succeeds" "worker has no succeeds"
-ok "worker -> plain launch"
+ok "worker -> --role worker"
 
 # 4. peer lookup failure
 setup_case '"role":"orchestrator","orch_kind":"repo"'
@@ -118,7 +118,9 @@ run_spawn
 [ "$RC" -eq 0 ] || fail "unknown-role spawn exited $RC: $OUT"
 has "$OUT" "spawn_role=unknown" "unknown role reported"
 has "$OUT" "spawn_role_note=role could not be determined" "unknown role is not silent"
-lacks "$ARGS" "--orch-kind" "unknown role launches plain"
+has "$OUT" "cctrl/target shortcut decides the role" "unknown role note names who decides"
+lacks "$ARGS" "--orch-kind" "unknown role passes no kind"
+lacks "$ARGS" "--role" "unknown role passes no role flag"
 ok "peer lookup failure -> plain launch, visible note"
 
 # 5. orchestrator with unknown kind: no kind invented
@@ -138,6 +140,7 @@ run_spawn
 has "$OUT" "spawn_ok=false" "78 not ok"
 has "$OUT" "cctrl_exit=78" "78 exit surfaced"
 has "$OUT" "reason=needs-user-decision: orchestrator-kind" "78 reason"
+has "$OUT" "handoff.sh spawn comet-orch --orch-kind <chosen>" "78 action names the script redo"
 has "$OUT" "cctrl_stderr=choose repo or fleet" "78 stderr surfaced"
 [ "$(printf '%s\n' "$ARGS" | grep -c .)" -eq 1 ] || fail "start retried after 78: $ARGS"
 ok "exit 78 -> needs-user-decision, start called once"
@@ -152,6 +155,29 @@ has "$OUT" "cctrl_exit=1" "exit 1 surfaced"
 has "$OUT" "cctrl_stderr=boom: low memory" "stderr surfaced"
 lacks "$OUT" "needs-user-decision" "plain failure not mislabelled"
 ok "start failure -> exit code and stderr surfaced"
+
+# 7b. --orch-kind override: forces orchestrator over a detected worker
+setup_case '"role":"worker"'
+run_spawn --orch-kind repo
+[ "$RC" -eq 0 ] || fail "override repo exited $RC: $OUT"
+has "$OUT" "spawn_role=orchestrator:repo" "override repo role"
+has "$OUT" "spawn_role_source=override" "override source reported"
+has "$ARGS" "--orch-kind repo" "override repo kind passed"
+lacks "$ARGS" "--role worker" "override replaces detected worker"
+lacks "$ARGS" "--succeeds" "override repo has no succeeds"
+setup_case '"role":"orchestrator","orch_kind":null'
+run_spawn --orch-kind fleet
+[ "$RC" -eq 0 ] || fail "override fleet exited $RC: $OUT"
+has "$ARGS" "--orch-kind fleet --succeeds $SESSION" "override fleet flags"
+ok "--orch-kind override (repo, fleet + --succeeds)"
+
+# 7c. invalid --orch-kind is rejected before cctrl start
+setup_case '"role":"worker"'
+run_spawn --orch-kind manager
+[ "$RC" -ne 0 ] || fail "invalid --orch-kind accepted"
+has "$OUT" "invalid --orch-kind" "invalid kind message"
+[ ! -e "$FAKE/start.log" ] || fail "cctrl start called for invalid kind: $ARGS"
+ok "invalid --orch-kind rejected without cctrl start"
 
 # 8. restore
 H="$REPO/.mstack/handoffs"
@@ -170,6 +196,12 @@ rc=0; (cd "$REPO" && bash "$HANDOFF" restore comet-orch >/dev/null 2>&1) || rc=$
 [ "$rc" -eq 3 ] || fail "restore over active exited $rc, want 3"
 [ "$(cat "$H/2026-12-07-handoff-02-comet-orch.md")" = "# Newer" ] || fail "active checkpoint changed"
 [ -n "$(find "$H/consumed" -type f)" ] || fail "refused restore lost the consumed copy"
-ok "restore moves consumed checkpoint back; refuses over an active one"
+# Two active copies (ambiguous resolve, exit 3) must also refuse.
+printf '# Newer two\n' > "$H/2026-12-08-handoff-01-comet-orch.md"
+rc=0; (cd "$REPO" && bash "$HANDOFF" restore comet-orch >/dev/null 2>&1) || rc=$?
+[ "$rc" -eq 3 ] || fail "restore with two active copies exited $rc, want 3"
+[ "$(find "$H" -maxdepth 1 -name '*comet-orch.md' | grep -c .)" -eq 2 ] || fail "ambiguous restore changed active set"
+[ -n "$(find "$H/consumed" -type f)" ] || fail "ambiguous refusal lost the consumed copy"
+ok "restore moves consumed checkpoint back; refuses over one or two active copies"
 
 echo "[handoff-spawn-smoke] all $PASSED cases passed"
