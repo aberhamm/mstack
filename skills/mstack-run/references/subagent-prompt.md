@@ -38,6 +38,12 @@ HARD RULES
   anti-pattern). ADDING or RAISING a gate stays allowed: Step A below still
   sets `needs-review: eng` on an incomplete spec, and this rule does not
   change that.
+- Run the health gate, tests, builds and any other check you must wait on as
+  FOREGROUND commands (Bash timeout up to 600000 ms). Never use
+  run_in_background, Monitor, or any background task for work whose result
+  you need before continuing. A background completion notice can fail to
+  arrive, leaving you waiting forever. Do not end your turn until you have
+  emitted the `---MSTACK-RESULT---` block.
 
 STEP A: Read and gate
 Read ${NEXT} end-to-end. Read `AGENTS.md` first and `CLAUDE.md` if present
