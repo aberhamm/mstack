@@ -13,81 +13,377 @@ created: 2026-12-04
 ## Plain-English Summary
 
 Committing to this repo from a Windows laptop currently requires bypassing the
-smoke suite, because several suites fail for environment reasons that have
-nothing to do with the change being committed. A newly added smoke test
-(seam-check) is also never run by the hook. The outcome: the suite runs green
-on Windows Git Bash and on WSL, and covers seam-check.
+smoke suite. Some suites fail for environment reasons that have nothing to do
+with the change being committed, some fail on real Windows path bugs, and
+under Git Bash the full suite is too slow to run at commit time. A newly
+added smoke test (seam-check) is also never run by the hook. The outcome: a
+commit made from Git Bash runs the suite in WSL and passes, a commit made in
+WSL passes natively, the Windows path bugs are fixed, and seam-check is
+covered.
 
-**Evidence from 2026-12-03 (commits 0c19c23, 872cccf):** the same 8 suites
-failed in a fresh WSL Ubuntu clone with and without the change:
-health-reach, hook-env, premise-lint, rule-toggle, fixture-lint,
-amendment-repass, result-gate, waiver. Known causes: `jq` is not installed
-(result-gate and waiver fail closed on it), and the "disabled rule" cases print
-`enabled` (rule-toggle, fixture-lint, amendment-repass). Under Windows Git
-Bash, review-gate-smoke builds a mangled path
-(`C:/.../mstack//c/Users/.../fixtures/review-gate/legacy-no-required.md`).
-`seam-check-smoke` is absent from the suite list in `.githooks/pre-commit`
-(line ~113). In WSL, the hook also resolves `review-gate.sh` from
-`~/.claude/skills` (CRLF Windows copies) unless `MSTACK_SKILL_DIR` is set.
+**Evidence from 2026-12-04, HEAD `e233e13`, unmodified tree:**
 
-**What changes in the code:** Explain in plain English which parts of the
-application need to be added, changed, or removed and how those changes produce
-the outcome above. This is an explanation of the implementation, not a list of
-tasks or file paths.
+- *WSL Ubuntu, fresh clone, `MSTACK_SKILL_DIR` pointed at the clone, jq not
+  installed (20 suites, 160 s total):* 7 suites fail: health-reach,
+  premise-lint, rule-toggle, fixture-lint, amendment-repass, result-gate,
+  waiver. health-score exits 0 with "SKIPPED: jq not found. NOTHING WAS
+  VERIFIED." Every one of these traces to jq. result-gate and waiver say so
+  explicitly. The other five fail through `json_get`'s awk fallback in
+  `lib.sh`, which cannot read a compact one-line JSON value (the fixtures
+  write `{"rules":{"citation_or_finding":false}}`), so a configured `false`
+  reads back as empty and every "disabled rule" case prints `enabled`. The
+  2-level branch also uses gawk's 3-argument `match()`, which mawk (Ubuntu's
+  default awk) rejects. health-reach's
+  `fixture config did not round-trip ... read back ''` is the same read.
+- *Windows Git Bash, the Windows checkout (`core.autocrlf=true` from the Git
+  for Windows system config, no `.gitattributes`), jq installed, no ruby:*
+  the run hit its 3600 s cap after 18 of 20 suites. Per-suite times against
+  WSL: verify-lint 165 s vs 4 s, health-score 380 s vs 0 s, premise-lint
+  435 s vs 8 s, fixture-lint 381 s vs 19 s; plan-ref and result-gate hit the
+  600 s per-suite timeout. Failures that are real bugs, not slowness:
+  - review-gate-smoke: `git rev-parse --show-toplevel` returns
+    `C:/Users/...` while `pwd` returns `/c/Users/...`, so `_plan_relpath` in
+    `review-gate.sh` cannot strip the root prefix and `_read_target` builds
+    `C:/.../mstack//c/Users/.../fixtures/review-gate/legacy-no-required.md`.
+  - hook-chain-smoke: "prior pre-commit hook did NOT run". Git for Windows
+    converts the MSYS path in `git config mstack.priorHooksPath /tmp/...` to
+    `C:/Users/.../Temp/...` when storing it, and `_chain_prior_hook` in
+    `review-gate.sh` only treats `/*` as absolute, so it builds
+    `<root>/C:/Users/.../prior-hooks/pre-commit`, fails `[ -x ]`, and
+    silently skips the user's own hook. Same `case ... /*)` pattern in
+    `_chain_prior_precommit` / `_chain_prior_prepush` in both hook copies.
+    This breaks hook chaining in any consumer repo on Windows, not just here.
+  - pick-next-smoke: the fixture guard compares raw `--show-toplevel`
+    (`C:/Users/.../Temp/pick-next-smoke-X`) with the `mktemp -d` path
+    (`/tmp/pick-next-smoke-X`), aborts the fixture, and the rest of the
+    suite then runs against the real checkout's plans.
+  - install-paths-smoke: exits 1 with no output. Git Bash `ln -s` makes a
+    copy unless native symlinks are permitted (verified:
+    `MSYS=winsymlinks:nativestrict ln -s` gives "Operation not permitted" on
+    this laptop, no Developer Mode), so the "linked install" case's
+    `mstack_checkout` cannot find the source, and `set -e` kills the run with
+    nothing printed.
+- *Path forms under Git Bash, verified:* `cd C:/Users/.../Temp/x && pwd`
+  prints `/tmp/x` (the mount form `mktemp` uses), and
+  `wsl.exe wslpath -a C:/Users/.../mstack` prints `/mnt/c/Users/.../mstack`.
+- *Line endings:* every tracked file is LF in the index (`git ls-files --eol`:
+  267 `i/lf`) but CRLF in the Windows working tree. Git Bash tolerates CRLF
+  scripts; WSL bash does not (`$'\r': command not found` sourcing
+  `install-paths.sh`). WSL git on `/mnt/c/.../mstack` reports tracked files
+  as modified for the same reason. `setup` installs with
+  `MSTACK_LINK_MODE=copy` on Windows, so `~/.claude/skills/mstack-*/`
+  inherits the CRLF copies.
+- `seam-check-smoke` is absent from the suite list in `.githooks/pre-commit`
+  and `skills/mstack-run/hooks/pre-commit` (identical files today).
+- `bin/mstack-metadata-check` (run by the hook whenever a `SKILL.md` is
+  staged) needs `ruby`, which is installed in neither shell on this laptop; a
+  SKILL.md commit fails with a bare `ruby: command not found`.
+
+**What changes in the code:** A `.gitattributes` makes every checkout use
+LF. The suite runner moves out of the hook into one script,
+`skills/mstack-run/scripts/repo-smoke.sh`, which checks for jq (and ruby when
+needed), runs the metadata check and every suite, and reports. The hook still
+decides from the staged set whether to run, then calls the runner natively,
+or, under Git Bash, inside WSL against the same checkout. When WSL is not
+available from Git Bash, the hook refuses with one line naming WSL and the
+bypass. The Windows path bugs are fixed where they live: `repo_root` returns
+the `pwd` form, absolute-path tests accept drive-letter paths, and the
+pick-next fixture guard compares normalized paths. Each jq-dependent suite
+fails with an explicit "jq not found, NOT VERIFIED" line, health-score's
+passing skip becomes a failure, and install-paths-smoke names the case that
+failed. seam-check-smoke joins the suite list.
 
 ## Requirements
 
-What user-visible problem does this solve? One paragraph. Be concrete: which
-endpoint, which screen, which user. If you can't name a user, the plan is too
-abstract to run unattended. Break it down further.
+The maintainer commits to this repo from a Windows laptop, using Git Bash for
+git and WSL for agent work. Today every commit that touches an executable
+surface (`skills/**/*.sh`, `skills/mstack-run/hooks/`, `bin/`, `setup`) has to
+be made with `MSTACK_SKIP_SMOKE=1`, which turns off the one write-time guard
+this repo built after three defects shipped in a single day. A guard that has
+to be bypassed on every commit is a guard that never fires. After this plan,
+the hook runs and passes from both shells without a bypass, in WSL-class
+time, and when a machine lacks a required tool, the hook says which tool in
+one line.
 
 **Acceptance criteria** (the autonomous worker treats these as the test
 oracle, so be specific):
 
-- [ ] ...
-- [ ] ...
-- [ ] ...
+- [ ] `.gitattributes` exists at the repo root and makes text files check out
+      LF on every platform. In a Windows checkout with `core.autocrlf=true`,
+      after the re-checkout step in Tasks, `git ls-files --eol` reports no
+      `w/crlf` entry, and the index is unchanged (still all `i/lf`, no
+      content diff from renormalizing).
+- [ ] `skills/mstack-run/scripts/repo-smoke.sh` exists, is committed
+      `100755`, and holds the only copy of the suite list, which includes
+      `seam-check-smoke`. It takes one optional flag, `--metadata`, which
+      also runs `ruby bin/mstack-metadata-check`. Before running anything it
+      checks for `jq` (and `ruby` with `--metadata`); a missing tool exits 1
+      with one line naming each missing tool and the `MSTACK_SKIP_SMOKE=1`
+      bypass, and no suite runs. Otherwise it runs each suite exactly as the
+      hook does today (repository-local git variables unset,
+      `GIT_ALLOW_PROTOCOL=file`), prints the existing
+      `<suite>.sh FAILED` line plus the last 15 log lines for each failure,
+      and exits nonzero if any suite failed.
+- [ ] `.githooks/pre-commit` and `skills/mstack-run/hooks/pre-commit` stay
+      byte-identical. `_mstack_repo_smoke` keeps its current gates
+      (`MSTACK_SKIP_SMOKE`, the `skills/mstack-run/scripts` presence check,
+      the staged-path filters, both computed from the Windows index) and no
+      longer contains a suite list. It runs
+      `bash <root>/skills/mstack-run/scripts/repo-smoke.sh [--metadata]`
+      directly when `uname -s` is not `MINGW*`/`MSYS*`/`CYGWIN*`.
+- [ ] Under Git Bash, the hook runs the runner inside WSL against the same
+      checkout: it translates the root with `wsl.exe wslpath -a`, sets
+      `MSTACK_SKILL_DIR=<wsl root>/skills` so suites resolve this checkout's
+      skills rather than anything installed in WSL, and passes the runner's
+      exit status through. A commit from Git Bash that stages a `.sh` file
+      and passes the suite in WSL is accepted; one where a suite fails in WSL
+      is refused with that suite's output. When `wsl.exe` is not on PATH or
+      `wslpath` fails, the commit is refused with one line naming WSL and the
+      `MSTACK_SKIP_SMOKE=1` bypass. A staged set that touches no executable
+      surface and no SKILL.md never invokes `wsl.exe`.
+- [ ] `repo_root` in `lib.sh` returns the root in the same form as `pwd`
+      (`/c/...` or `/tmp/...` under Git Bash, unchanged on Linux and macOS).
+      Every script under `skills/` that strips or prepends a root to a
+      `pwd`-derived path gets the root from `repo_root` (or the same
+      `cd "$top" && pwd` normalization where it cannot source `lib.sh`).
+- [ ] Every absolute-path test in `skills/mstack-run/scripts/*.sh` and both
+      hook copies that decides whether to prefix a path with the repo root
+      (`case "$x" in /*)` and equivalents) also treats `[A-Za-z]:/*` and
+      `[A-Za-z]:\\*` as absolute.
+- [ ] The pick-next-smoke fixture guard compares the normalized toplevel
+      (`cd "$top" && pwd`) with the fixture path, and still aborts when the
+      fixture resolves to any other repository.
+- [ ] install-paths-smoke prints a named FAIL line for whichever case fails
+      instead of exiting silently. When `ln -s` does not produce a symlink
+      (`[ -L ]` false), the linked-install case fails with a line saying the
+      platform cannot create symlinks and that the case was NOT VERIFIED; it
+      is never a passing skip.
+- [ ] Under Windows Git Bash on the Windows checkout, review-gate-smoke,
+      pick-next-smoke, and hook-chain-smoke pass, and install-paths-smoke
+      passes when native symlinks are permitted (otherwise it fails with the
+      named symlink line above). These are the Git Bash checks; the full
+      suite is not required to pass or finish under Git Bash.
+- [ ] Each suite that needs jq (health-reach, premise-lint, rule-toggle,
+      fixture-lint, amendment-repass, health-score, plus the existing
+      result-gate and waiver guards) exits nonzero with a
+      `[<suite>] FAIL: jq not found ... NOT VERIFIED` line when jq is not on
+      PATH. health-score no longer exits 0 on a missing jq. `waiver-smoke`'s
+      L3 block (which already hides jq from PATH for result-gate and waiver)
+      covers all eight suites and asserts both the nonzero exit and the
+      `jq not found` line, so a suite failing for some other reason does not
+      count as guarded.
+- [ ] With jq installed in WSL, `repo-smoke.sh` passes in WSL Ubuntu against
+      a fresh clone and against the Windows checkout through `/mnt/c`, and a
+      real commit from Git Bash that stages a `.sh` file goes through the
+      hook without `MSTACK_SKIP_SMOKE`. Record the wall time of the
+      delegated run in the Implementation Notes (the fresh-clone WSL baseline
+      is 160 s; the `/mnt/c` run is unmeasured).
 
 ## Design
 
-How will it work? Files expected to change. Schemas, types, contracts. Edge
-cases the agent must handle. Anything that requires judgment goes here, not
-in Tasks. Tasks is for execution; Design is for decisions.
+**Why `* text=auto eol=lf` for the whole repo, not just `*.sh`:** the
+executable surface includes extensionless files (`setup`, `bin/*`,
+`.githooks/*`, `skills/mstack-run/hooks/*`) that a per-extension rule would
+miss, and SKILL.md files carry bash blocks agents copy and run. There are no
+`.bat`, `.cmd`, or `.ps1` files that need CRLF. The index is already all LF,
+so the attribute changes nothing in history; it only stops Windows from
+writing CRLF into the working tree. Binary files are left alone by
+`text=auto`. It is also a prerequisite for delegation: WSL bash cannot run
+the CRLF working tree the Git Bash hook would hand it.
+
+**Re-checkout, not renormalize:** `git add --renormalize .` only rewrites the
+index, which is already LF. The Windows working tree has to be rewritten from
+the index, which needs a clean tree first (see Tasks step 2).
+
+**Why delegate to WSL instead of making Git Bash fast:** the slowness is
+process creation under MSYS (each suite forks thousands of short-lived
+`git`, `sed`, `awk` processes), not anything the suites can fix. A 60-plus
+minute pre-commit run would be bypassed every time, which is the exact
+failure this plan exists to remove. WSL runs the same suites in about 160 s,
+and the maintainer already uses WSL on this laptop.
+
+**Why run WSL against the Windows checkout through `/mnt/c`, not a copy:**
+the suites exercise the working tree, so the delegated run must see the same
+uncommitted edits the Windows hook sees. A copy or clone would need a sync
+step and could diverge. WSL git reads the checkout's repo config
+(`core.filemode=false` included); verified 2026-12-04 that
+`git status` works there without a `safe.directory` error. After
+`.gitattributes`, WSL git and Windows git agree on content. `/mnt/c` I/O is
+slower than ext4; most suites build their fixtures in WSL's own `/tmp`, so
+the cost is expected to be small, and the worker measures it.
+
+**Why extract `repo-smoke.sh`:** the delegated and native paths must run the
+same list with the same environment scrubbing. Keeping the list in the hook
+would mean either duplicating it into a `wsl.exe bash -c` string or
+re-invoking the hook itself inside WSL with fake staged-set inputs. One
+runner script, called with a path, is the boring option, and it shrinks both
+hook copies. The staged-set decisions stay in the hook because only the
+Windows git sees the Windows index (`git diff --cached` in WSL would read the
+same index file, but the hook already has the answer and should not depend
+on a second git agreeing).
+
+**Why the metadata check moves into the runner:** under delegation, ruby is
+needed where the check runs. Running it in the runner means one preflight
+covers both tools in whichever environment executes, and Git Bash needs no
+ruby.
+
+**Why fix `repo_root` rather than each caller:** the mismatch is between
+`git rev-parse --show-toplevel` (Windows form) and `pwd` (MSYS form). Doing
+`cd "$top" && pwd` inside `repo_root` makes it agree with every
+`$(cd ... && pwd)` the scripts already compute, including `/tmp`-mounted
+fixture repos (verified: `cd C:/.../Temp/x && pwd` prints `/tmp/x`), and is a
+no-op on Linux and macOS. Callers that use the raw value only to `cd` into it
+or pass it to git need no change. Use `pwd`, not `pwd -P`: the scripts' own
+path computations use plain `pwd`, and `-P` would introduce a
+symlink-resolution mismatch on macOS installs.
+
+**Why widen the absolute-path test instead of normalizing config values:**
+the drive-letter form arrives from git config, written there by Git for
+Windows' own argument conversion, and from `rev-parse --git-dir`. Both are
+valid absolute paths that `[ -x ]` and `cd` accept under Git Bash, so
+recognizing them as absolute is the whole fix. Normalizing every value read
+from git would touch more lines for the same result.
+
+**Why preflight in the runner and an explicit guard in each suite:** the
+preflight gives the committer one actionable line instead of seven
+assertion failures. The per-suite guard covers running a suite directly,
+where the same misleading failures would otherwise appear. Both follow
+`waiver-smoke`'s L3 rule: a missing jq is a failure, never a passing skip.
+That rule is why health-score's rc-0 skip changes to a failure, and why the
+install-paths symlink case fails rather than skips.
+
+**Why require jq rather than fix the awk fallback:** the fallback's fail-open
+polarity is deliberate (`lib.sh` comment above `rule_enabled`: a degraded read
+must resolve to ENABLED), and making awk parse arbitrary JSON is a parser
+project. The suites assert that a disable takes effect, which only the jq path
+can do; they should say so instead of failing an assertion.
+
+**Edge cases:**
+
+- `wsl.exe` writes its own errors (no distro installed, WSL disabled) as
+  UTF-16; strip NULs (`tr -d '\0'`) before echoing them so the refusal line
+  is readable.
+- Git exports repository-local variables to hooks; Windows variables do not
+  cross into WSL unless listed in `WSLENV`, and the runner unsets them anyway.
+  Pass `MSTACK_SKILL_DIR` and `GIT_ALLOW_PROTOCOL` on the `bash -c` command
+  line inside WSL, not through `WSLENV`.
+- Root paths with spaces: pass the WSL root as a positional argument to
+  `bash -c`, never interpolated into the command string.
+- `jq` from a Windows build on Git Bash PATH: verified 2026-12-04 that
+  `jq -r` prints LF, not CRLF, so `[ "$val" = "false" ]` comparisons hold.
+- Fixture suites build their own temp repos; those repos do not inherit
+  `.gitattributes`. Their fixtures are written with `printf`, so they are LF
+  regardless.
+- `script-mode-smoke` checks committed modes: the new runner must be added
+  with `git update-index --chmod=+x`, and the re-checkout must not change
+  any executable bit.
+- The shipped hook copy runs in consumer repos too. `_mstack_repo_smoke`
+  already returns early when `skills/mstack-run/scripts` is absent, so the
+  delegation code never runs there.
 
 **Files expected to change:**
 
-- `path/to/file.ts`: what changes
-- `path/to/other.ts`: what changes
+- `.gitattributes`: new, `* text=auto eol=lf`.
+- `skills/mstack-run/scripts/repo-smoke.sh`: new, `100755`. Preflight,
+  optional metadata check, suite list including `seam-check-smoke`, runner.
+- `.githooks/pre-commit` and `skills/mstack-run/hooks/pre-commit`:
+  `_mstack_repo_smoke` calls the runner natively or through WSL; suite list
+  removed; drive-letter absolute test in `_chain_prior_precommit`.
+- `.githooks/pre-push` and `skills/mstack-run/hooks/pre-push`: drive-letter
+  absolute test in `_chain_prior_prepush`.
+- `skills/mstack-run/scripts/lib.sh`: `repo_root` normalizes to `pwd` form.
+- `skills/mstack-run/scripts/review-gate.sh`: drive-letter absolute test in
+  `_chain_prior_hook`, plus any root/`pwd` arithmetic the audit finds.
+- Other `skills/mstack-run/scripts/*.sh` that do root/`pwd` path arithmetic
+  on a raw `git rev-parse --show-toplevel` or use a `/*`-only absolute test
+  (audit candidates: `pick-next.sh`, `seam-check.sh`, `wrapup-scan.sh`).
+- `skills/mstack-run/scripts/pick-next-smoke.sh`: normalized fixture guard.
+- `skills/mstack-run/scripts/install-paths-smoke.sh`: named FAIL lines;
+  symlink capability check.
+- `skills/mstack-run/scripts/{health-reach,premise-lint,rule-toggle,fixture-lint,amendment-repass,health-score}-smoke.sh`:
+  explicit jq guard; health-score's skip becomes a failure.
+- `skills/mstack-run/scripts/waiver-smoke.sh`: L3 covers all eight suites.
+- `CHANGELOG.md`: entry.
 
-**Out of scope:** name anything a sloppy agent might be tempted to also fix
-but shouldn't.
+**Out of scope:**
+
+- The awk fallback in `json_get` (mawk compatibility, compact JSON). It fails
+  open by design; correcting it is a separate change to product behavior on
+  jq-less consumer machines.
+- Installing jq or ruby, enabling Windows Developer Mode, or installing a WSL
+  distro on any machine. That is environment setup, done by the maintainer.
+- Making the full suite pass or finish under Git Bash.
+- Making the hook prefer the checkout's own `review-gate.sh` over an installed
+  copy in the source repo.
+- Changing the suite list beyond adding seam-check-smoke.
 
 ## Tasks
 
-Concrete, ordered execution steps. Each should be small enough to verify.
-
-1. ...
-2. ...
-3. ...
+1. Add `.gitattributes` with `* text=auto eol=lf`. Confirm
+   `git add --renormalize . && git status --porcelain` shows only
+   `.gitattributes` (index already LF).
+2. On the Windows checkout, with a clean tree (commit or stash first, never
+   discard uncommitted work), rewrite the working tree from the index:
+   `git rm -r --cached -q . && git reset -q --hard HEAD`, then confirm
+   `git ls-files --eol | grep -c w/crlf` prints 0 and WSL
+   `git -C /mnt/c/.../mstack status --porcelain` is empty.
+3. Change `repo_root` in `lib.sh` to return `$(cd "$top" && pwd)`.
+4. Audit every `git rev-parse --show-toplevel` / `--git-dir` use and every
+   `/*` absolute-path `case` under `skills/`, `bin/`, and the four hook
+   files. Switch root arithmetic to `repo_root` (or inline the same
+   normalization in the hooks) and add the drive-letter patterns to
+   absolute tests; leave `cd`/git-only uses alone.
+5. Fix the pick-next-smoke fixture guard and the install-paths-smoke silent
+   failure and symlink check.
+6. Add the jq guard to the six suites listed in Design, using
+   `waiver-smoke`'s wording; turn health-score's SKIPPED exit 0 into a
+   FAIL exit 1. Extend `waiver-smoke`'s L3 block to run all eight
+   jq-guarded suites with jq hidden and assert each exits nonzero and
+   prints `jq not found`.
+7. Write `repo-smoke.sh` (preflight, `--metadata`, suite list with
+   `seam-check-smoke`, runner moved from the hook). Rewrite
+   `_mstack_repo_smoke` in `.githooks/pre-commit` to call it natively or
+   through WSL, then copy the file to `skills/mstack-run/hooks/pre-commit`;
+   copy the pre-push edits the same way.
+8. Run the Git Bash checks on the Windows checkout, `repo-smoke.sh` in WSL on
+   a fresh clone and on `/mnt/c`, and a real Git Bash commit through the
+   hook; fix anything still failing that is caused by the platform rather
+   than by a real defect.
+9. Re-run `MSTACK_LINK_MODE=copy ./setup` on Windows so the installed copies
+   pick up LF. Add the CHANGELOG entry.
 
 ## Verification
 
-**Mandatory.** Every plan must have at least one executable check (`[cmd]`,
-`[assert]`, or `[status]`). If you can't describe how to verify this plan
-programmatically, it's not ready for autonomous execution. For purely visual
-plans with no testable endpoints or commands, add `verification: health-only`
-to the frontmatter.
-
-Use the format `[type] description` where type is one of:
-- `[cmd]`: run a shell command, assert exit code 0
-- `[assert]`: run a command, assert output contains a string
-- `[status]`: hit a URL, assert HTTP status code
-- `[browse]`: browser-based check via gstack's /browse skill (requires gstack).
-- `[manual]`: note for human review (skipped in automation, does not count
-  toward the mandatory executable check requirement)
-
 Checks:
-- ...
+
+- [cmd] `test -f .gitattributes && grep -qx '\* text=auto eol=lf' .gitattributes`
+- [assert] `git ls-files --eol | grep -c 'w/crlf'` outputs `0`
+- [cmd] `cmp .githooks/pre-commit skills/mstack-run/hooks/pre-commit`
+- [cmd] `cmp .githooks/pre-push skills/mstack-run/hooks/pre-push`
+- [assert] `git ls-files -s skills/mstack-run/scripts/repo-smoke.sh` outputs
+  `100755`
+- [cmd] `grep -q 'seam-check-smoke' skills/mstack-run/scripts/repo-smoke.sh`
+- [assert] `grep -c 'script-mode-smoke' .githooks/pre-commit` outputs `0`
+- [assert] `d=$(mktemp -d); for t in bash dirname basename cat; do ln -s "$(command -v $t)" "$d/$t"; done; PATH="$d" bash skills/mstack-run/scripts/repo-smoke.sh; echo "rc=$?"`
+  outputs `jq` on the refusal line and `rc=1`
+- [cmd] `bash skills/mstack-run/scripts/review-gate-smoke.sh`
+- [cmd] `bash skills/mstack-run/scripts/pick-next-smoke.sh`
+- [cmd] `bash skills/mstack-run/scripts/hook-chain-smoke.sh`
+- [cmd] `bash skills/mstack-run/scripts/seam-check-smoke.sh`
+- [assert] `bash skills/mstack-run/scripts/waiver-smoke.sh` outputs
+  `L3:` and `when jq is missing` on its L3 ok line, covering all eight
+  jq-guarded suites
+- [cmd] `bash skills/mstack-run/scripts/repo-smoke.sh`
+- [manual] In Windows Git Bash on the Windows checkout: review-gate-smoke,
+  pick-next-smoke, and hook-chain-smoke pass; install-paths-smoke passes, or
+  fails with the named symlink line when native symlinks are not permitted.
+- [manual] In WSL with jq installed: `repo-smoke.sh` passes against a fresh
+  clone and against `/mnt/c/.../mstack`.
+- [manual] From Git Bash, a commit that stages a `.sh` file runs the suite in
+  WSL and is accepted without `MSTACK_SKIP_SMOKE`; with `wsl.exe` hidden
+  from PATH, the same commit is refused with the one-line WSL message.
+- [manual] After `MSTACK_LINK_MODE=copy ./setup` on Windows,
+  `file ~/.claude/skills/mstack-run/scripts/install-paths.sh` reports no CRLF.
 
 <!--
 ## Implementation Notes
