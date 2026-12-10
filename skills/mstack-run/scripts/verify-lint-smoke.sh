@@ -245,6 +245,7 @@ ok "a multi-span [assert] body is not split into a safe-looking half"
 STUB="$TMP/stub"; mkdir -p "$STUB"
 cat > "$STUB/pytest" <<'STUBEOF'
 #!/usr/bin/env bash
+[ -z "${STUB_CANARY:-}" ] || : > "$STUB_CANARY"
 case " $* " in *" --collect-only "*) [ -n "${STUB_COLLECT:-}" ] && echo "$STUB_COLLECT"; exit 0 ;; esac
 exit 0
 STUBEOF
@@ -260,6 +261,24 @@ out="$( cd "$TMP" && PATH="$STUB:$PATH" STUB_COLLECT="tests/test_a.py::test_one"
 grep -q 'OK ' <<<"$out" || fail "pytest that collects tests should be OK: $out"
 ok "pytest that collects tests is OK"
 
+# The stub marks invocation; checks rejected as unsafe must never reach it.
+cp "$STUB/pytest" "$STUB/python" || fail "could not install the module invocation stub"
+P="$(mkplan 919 \
+  '[cmd] pytest x; true' \
+  '[cmd] pytest x && true' \
+  '[cmd] pytest x || true' \
+  '[assert] `pytest x | true`' \
+  '[cmd] pytest x > /dev/null' \
+  '[cmd] pytest x $(true)' \
+  '[cmd] pytest x `true`' \
+  '[cmd] python -m pytest x; true')"
+out="$(PATH="$STUB:$PATH" STUB_CANARY="$TMP/pytest-called" run_vl "$P")" \
+  || fail "pytest-prefixed rejection must not block: $out"
+[ ! -e "$TMP/pytest-called" ] || fail "pytest-prefixed check reached the stub"
+[ "$(grep -cE '^  UNPROBED .*\((shell-operator-or-expansion|redirect-or-backtick)\)$' <<<"$out")" -eq 8 ] \
+  || fail "pytest-prefixed checks must all be UNPROBED for unsafe syntax: $out"
+ok "pytest-prefixed checks reject shell syntax without invoking pytest"
+
 # --- 5. UNPROBED is never counted as passing -------------------------------
 P="$(mkplan 908 '[cmd] `python manage.py scan --totally-made-up-flag`')"
 out="$(run_vl "$P")"
@@ -268,5 +287,14 @@ grep -q 'UNPROBED is NOT a pass' <<<"$out" \
 grep -q 'SUSPECT' <<<"$out" \
   || fail "a flag appearing nowhere in the repo should be SUSPECT: $out"
 ok "unprobeable check reports SUSPECT and never reads as passing"
+
+# A tracked plan is not evidence that its own flag exists in the CLI.
+P="$(mkplan 920 '[cmd] `python manage.py scan --plan-only-flag`')"
+( cd "$TMP" && git add -- docs/plans/920-p.md && git commit -q -m 'add flag fixture' ) \
+  || fail "committed-plan SUSPECT: could not commit fixture"
+out="$(run_vl "$P")" || fail "committed-plan SUSPECT must not block: $out"
+grep -q '^  SUSPECT ' <<<"$out" \
+  || fail "committed-plan SUSPECT: the plan must not match its own flag: $out"
+ok "committed-plan SUSPECT ignores the plan's own flag"
 
 echo "[verify-lint-smoke] all $PASSED checks passed"

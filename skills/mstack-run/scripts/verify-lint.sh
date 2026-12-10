@@ -70,13 +70,20 @@ usage() { echo "usage: verify-lint.sh probe <plan>" >&2; exit 1; }
 # being run as written.
 _ALLOW=" test [ ls grep egrep fgrep rg cat head tail wc stat file basename dirname echo printf true false sort uniq cut tr comm diff cmp git jq shasum md5sum "
 
-# _safe_to_probe <command>: 0 when every command head is allowlisted and no
-# writing construct appears. Prints the rejection reason on stdout when not.
+# _safe_to_probe <command> [pytest]: prints the rejection reason on failure.
+# Pass pytest only after recognizing a literal pytest or python -m pytest head.
 _safe_to_probe() {
-  local c="$1" heads h
+  local c="$1" mode="${2:-}" heads h
   case "$c" in
     *'>'*|*'<'*|*'`'*) echo "redirect-or-backtick"; return 1 ;;
   esac
+  if [ "$mode" = pytest ]; then
+    # Collection accepts one invocation, not shell chains or expansions.
+    case "$c" in
+      *[\;\&\|\(\)\$]*|*$'\n'*|*$'\r'*) echo "shell-operator-or-expansion"; return 1 ;;
+    esac
+    return 0
+  fi
   # NOTE: there is deliberately no keyword blacklist here. An earlier draft
   # rejected any string containing `curl`/`rm `/`cp ` and duly refused
   # `grep -q "curl_cffi" README.md`, because substring matching cannot tell a
@@ -236,11 +243,17 @@ EOF
 # the only handle on the "--dry-run does not exist" class, which cannot be
 # probed safely (that would mean executing project code).
 _unknown_flags() {
-  local c="$1" f missing="" root
+  local c="$1" f missing="" root pdir
+  local -a exclude=()
   root="$(repo_root)"
+  pdir="$(plans_dir)" || pdir=""
+  if [ -n "$pdir" ]; then
+    # A plan (active or archived) cannot attest to its own CLI flags.
+    exclude+=(":(exclude,literal)${pdir#"$root"/}/")
+  fi
   for f in $(printf '%s' "$c" | grep -oE '(^| )--[a-z][a-z0-9-]+' | tr -d ' ' | sort -u); do
     case "$f" in --help|--version|--collect-only|--noEmit) continue ;; esac
-    if ! git -C "$root" grep -qF -- "$f" 2>/dev/null; then
+    if ! git -C "$root" grep -qF -- "$f" -- ${exclude[@]+"${exclude[@]}"} 2>/dev/null; then
       missing="${missing}${f} "
     fi
   done
@@ -255,6 +268,7 @@ cmd_probe() {
   [ -r "$abs" ] || die "plan file not readable: $abs"
 
   local broken=0 total=0 probed=0 pending=0 line kind body reason n missing
+  local pytest_head='^(pytest|python[[:blank:]]+-m[[:blank:]]+pytest)($|[[:blank:]])'
   # Read the declared-files block ONCE, before the loop that reads the same
   # file. Re-reading $abs per check is both wasteful and the SC2094
   # read-and-write-same-file warning.
@@ -328,6 +342,27 @@ cmd_probe() {
         continue ;;
     esac
 
+    # Validate pytest before splitting assert expectations: a pipe must not
+    # make a chained pytest check look like a single safe invocation.
+    if [[ "$body" =~ $pytest_head ]]; then
+      if ! reason="$(_safe_to_probe "$body" pytest)"; then
+        printf '  UNPROBED %s %s  (%s)\n' "$kind" "$body" "$reason"
+        continue
+      fi
+      n="$(_pytest_collects "$body")"
+      if [ "$n" = "unknown" ]; then
+        printf '  UNPROBED %s %s  (pytest not installed here)\n' "$kind" "$body"
+      elif [ "$n" -eq 0 ] 2>/dev/null; then
+        printf '  BROKEN   %s %s\n' "$kind" "$body"
+        printf '           collects ZERO tests — the check would pass while testing nothing\n'
+        broken=$((broken + 1))
+      else
+        printf '  OK       %s %s  (collects %s)\n' "$kind" "$body" "$n"
+        probed=$((probed + 1))
+      fi
+      continue
+    fi
+
     # `[assert] cmd | expected` — probe only the command half. The separator
     # must be found on a MASKED copy with every `$(...)` span blanked out:
     # `test -n "$(ls docs/ -R | grep -i gpu)"` carries a pipe INSIDE the
@@ -355,23 +390,6 @@ cmd_probe() {
           ;;
       esac
     fi
-
-    # pytest gets the zero-collection check rather than a plain run.
-    case "$body" in
-      pytest*|*' -m pytest'*|python*pytest*)
-        n="$(_pytest_collects "$body")"
-        if [ "$n" = "unknown" ]; then
-          printf '  UNPROBED %s %s  (pytest not installed here)\n' "$kind" "$body"
-        elif [ "$n" -eq 0 ] 2>/dev/null; then
-          printf '  BROKEN   %s %s\n' "$kind" "$body"
-          printf '           collects ZERO tests — the check would pass while testing nothing\n'
-          broken=$((broken + 1))
-        else
-          printf '  OK       %s %s  (collects %s)\n' "$kind" "$body" "$n"
-          probed=$((probed + 1))
-        fi
-        continue ;;
-    esac
 
     if reason="$(_safe_to_probe "$body")"; then
       local prc=0 pout="" hit=0
