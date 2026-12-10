@@ -20,7 +20,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=skills/mstack-run/scripts/lib.sh
 source "$SCRIPT_DIR/lib.sh"
 
-REPO_ROOT="$(git rev-parse --show-toplevel 2>/dev/null || echo "$PWD")"
+REPO_ROOT="$(repo_root)"
 # Convention: plans live in docs/plans/ (human-authored prose docs; the picker
 # only considers files with YAML frontmatter declaring `status:`, so legacy
 # plans without frontmatter are silently ignored).
@@ -156,42 +156,32 @@ fm_get() {
   ' "$1"
 }
 
-# shellcheck disable=SC2329
-# Parse blocked-by line into space-separated ids (legacy, unqualified).
-parse_blocked() {
-  local raw="$1"
-  raw="${raw#[}"; raw="${raw%]}"
-  raw="${raw//,/ }"
-  echo "$raw" | tr -s ' '
-}
-
 # Parse blocked-by line into goal-qualified tokens for DONE_IDS lookup.
-# Args: <blocked_raw> <current_goal>
-# Returns: space-separated "goal|id" tokens.
+# Args: <blocked_raw> <current_goal> <plan_file>
+# Returns: space-separated "goal|id" tokens; rejects malformed tokens.
 # - Bare numeric deps (e.g. "001") resolve within current_goal -> "goal|1"
 # - Cross-goal deps use colon syntax (e.g. "auth:003") -> "auth|3"
 parse_blocked_qualified() {
-  local raw="$1" current_goal="$2"
+  local raw="$1" current_goal="$2" plan_file="$3"
   raw="${raw#[}"; raw="${raw%]}"
   raw="${raw//,/ }"
-  local result=""
-  for _dep in $(echo "$raw" | tr -s ' '); do
-    [ -z "$_dep" ] && continue
-    case "$_dep" in
-      *:*)
-        # Cross-goal reference: "goal:id"
-        local _dep_goal="${_dep%%:*}"
-        local _dep_id="${_dep#*:}"
-        _dep_id="$(normalize_id "$_dep_id")"
-        result="$result ${_dep_goal}|${_dep_id}"
-        ;;
-      *)
-        # Within-goal reference: bare numeric id
-        local _dep_id
-        _dep_id="$(normalize_id "$_dep")"
-        result="$result ${current_goal}|${_dep_id}"
-        ;;
-    esac
+  local result="" _dep _dep_goal _dep_id
+  local tokens=()
+  IFS=$' \t' read -r -a tokens <<< "$raw"
+  for _dep in "${tokens[@]}"; do
+    # Reject quoted YAML scalars rather than silently accepting another syntax.
+    # Quoted array iteration treats shell substitutions and globs as data.
+    if [[ "$_dep" =~ ^[0-9]+$ ]]; then
+      _dep_goal="$current_goal"
+      _dep_id="$_dep"
+    elif [[ "$_dep" =~ ^[a-zA-Z0-9_-]+:[0-9]+$ ]]; then
+      _dep_goal="${_dep%%:*}"
+      _dep_id="${_dep#*:}"
+    else
+      die "$plan_file: invalid blocked-by token '$_dep'; use bare numeric IDs or goal:id (no quotes)"
+    fi
+    _dep_id="$(normalize_id "$_dep_id")"
+    result="$result ${_dep_goal}|${_dep_id}"
   done
   echo "$result" | tr -s ' '
 }
@@ -220,6 +210,9 @@ while IFS= read -r f; do
   _did="$(fm_get "$f" id || true)"
   [ -n "$_did" ] || continue
   _dgoal="$(fm_get "$f" goal || true)"
+  [[ "$_did" =~ ^[0-9]+$ ]] || die "$f: invalid id '$_did'; use bare numeric IDs"
+  [[ -z "$_dgoal" || "$_dgoal" =~ ^[a-zA-Z0-9_-]+$ ]] \
+    || die "$f: invalid goal '$_dgoal'; use letters, digits, underscores or hyphens"
   _did_norm="$(normalize_id "$_did")"
   ALL_ID_MAP="$ALL_ID_MAP ${_dgoal}|${_did_norm}:$f"
 done < <({ find "$PLANS_DIR" -maxdepth 1 -type f -name '*.md' ! -name 'README.md'; [ -d "$PLANS_DIR/archive" ] && find "$PLANS_DIR/archive" -maxdepth 1 -type f -name '*.md' ! -name 'README.md'; } | sort)
@@ -265,12 +258,20 @@ if [ -n "$SCOPE_FILTER" ]; then
 fi
 
 # --- Cycle detection (bash 3.2 compatible, no associative arrays) ---
-# Flat lists: NONDONE_IDS holds "goal|id1 goal|id2 ...", DEPS_<sanitized> holds deps.
-# We use eval to simulate per-id storage without declare -A.
-# Sanitization: goal|id -> goal__id for valid bash variable names (| -> __).
-# Also collapse any remaining non-identifier chars (e.g. hyphens in goal slugs)
-# to underscores so DEPS_<key> stays a valid bash identifier.
-_sanitize_key() { local s="${1//|/__}"; echo "${s//[^a-zA-Z0-9_]/_}"; }
+# Flat records preserve exact goal|id identities, including hyphens/underscores.
+# Each record is goal|id<TAB>deps; validated tokens cannot contain delimiters.
+DEPS_MAP=""
+
+deps_for() {
+  local key deps
+  while IFS=$'\t' read -r key deps; do
+    if [ "$key" = "$1" ]; then
+      printf '%s\n' "$deps"
+      return 0
+    fi
+  done <<< "$DEPS_MAP"
+  return 0
+}
 
 NONDONE_IDS=""
 while IFS= read -r f; do
@@ -285,11 +286,10 @@ while IFS= read -r f; do
   _blocked_raw="$(fm_get "$f" blocked-by || true)"
   _deps=""
   if [ -n "$_blocked_raw" ] && [ "$_blocked_raw" != "[]" ]; then
-    _deps="$(parse_blocked_qualified "$_blocked_raw" "$_goal")"
+    # Assignment propagates parser failure; validate every non-done plan here.
+    _deps="$(parse_blocked_qualified "$_blocked_raw" "$_goal" "$f")"
   fi
-  # Sanitize goal|id to goal__id for eval variable names (pipe is not valid in bash identifiers)
-  _skey="$(_sanitize_key "$_qualified")"
-  eval "DEPS_${_skey}=\"$_deps\""
+  DEPS_MAP="${DEPS_MAP}${_qualified}"$'\t'"${_deps}"$'\n'
 done < <({ find "$PLANS_DIR" -maxdepth 1 -type f -name '*.md' ! -name 'README.md'; [ -d "$PLANS_DIR/archive" ] && find "$PLANS_DIR/archive" -maxdepth 1 -type f -name '*.md' ! -name 'README.md'; } | sort)
 
 cycle_dfs() {
@@ -297,10 +297,8 @@ cycle_dfs() {
   case " $visited " in
     *" $node "*) echo "$visited $node"; return 0 ;;
   esac
-  local deps _snode
-  # Sanitize node key for DEPS_ variable lookup
-  _snode="$(_sanitize_key "$node")"
-  eval "deps=\"\${DEPS_${_snode}:-}\""
+  local deps
+  deps="$(deps_for "$node")"
   for dep in $deps; do
     [ -z "$dep" ] && continue
     case "$DONE_IDS" in
@@ -360,7 +358,8 @@ while IFS= read -r f; do
   blocked_raw="$(fm_get "$f" blocked-by || true)"
   unblocked=true
   if [ -n "$blocked_raw" ] && [ "$blocked_raw" != "[]" ]; then
-    for dep in $(parse_blocked_qualified "$blocked_raw" "$_plan_goal"); do
+    deps="$(parse_blocked_qualified "$blocked_raw" "$_plan_goal" "$f")"
+    for dep in $deps; do
       [ -z "$dep" ] && continue
       case "$DONE_IDS" in
         *" $dep "*) ;;
@@ -373,6 +372,7 @@ while IFS= read -r f; do
   # Optional priority field; defaults to id when absent.
   pri="$(fm_get "$f" priority || true)"
   [ -n "$pri" ] || pri="$id"
+  [[ "$pri" =~ ^[0-9]+$ ]] || die "$f: invalid priority '$pri'; use bare numeric IDs"
 
   # Sort by priority first, then id as tiebreaker.
   if [ -z "$best_id" ] \
@@ -434,7 +434,8 @@ if [ -n "$SCOPE_FILTER" ]; then
           _bl_raw="$(fm_get "$_efile" blocked-by || true)"
           _plan_goal_bl="$(fm_get "$_efile" goal || true)"
           if [ -n "$_bl_raw" ] && [ "$_bl_raw" != "[]" ]; then
-            for _dep in $(parse_blocked_qualified "$_bl_raw" "$_plan_goal_bl"); do
+            _deps="$(parse_blocked_qualified "$_bl_raw" "$_plan_goal_bl" "$_efile")"
+            for _dep in $_deps; do
               [ -z "$_dep" ] && continue
               case "$DONE_IDS" in
                 *" $_dep "*) ;;  # dep is done, fine

@@ -109,6 +109,13 @@ if [ "$local_head" = "$remote_head" ]; then
 fi
 
 behind="$(git -C "$MSTACK_DIR" rev-list --count "HEAD..$remote_ref" 2>/dev/null || echo '?')"
+# Different tips do not necessarily mean the installation is stale: a local
+# branch may contain every origin commit plus local commits of its own.
+if [ "$behind" = "0" ]; then
+  write_cache ""
+  exit 0
+fi
+
 new_skills="$(git -C "$MSTACK_DIR" diff --name-only "HEAD..$remote_ref" -- skills/ 2>/dev/null | awk '/(^|\/)SKILL\.md$/{c++} END{print c+0}')"
 result="UPDATE_AVAILABLE: ${behind} commits behind (${new_skills} skill files changed). Run: cd $MSTACK_DIR && git pull --ff-only && ./setup"
 write_cache "$result"

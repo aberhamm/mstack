@@ -500,7 +500,7 @@ cmd_lint() {
 
   root="$(repo_root)"
   rel="$(_plan_relpath_pl "$arg")" || die "cannot resolve plan: $arg"
-  case "$rel" in /*) abs="$rel" ;; *) abs="$root/$rel" ;; esac
+  case "$rel" in /*|[A-Za-z]:[\\/]*) abs="$rel" ;; *) abs="$root/$rel" ;; esac
   [ -r "$abs" ] || die "plan file not readable: $abs"
 
   _build_surfaces

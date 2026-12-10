@@ -96,7 +96,7 @@ _assert_waived() {
     echo "reject: PASS-WAIVED with HEALTH_COMPOSITE n/a needs at least one baseline-delta waiver (all-blanket measured nothing)" >&2
     exit "$EXIT_RESULT_HEALTH_INVALID"
   fi
-  if ! printf '%s' "$composite" | grep -qE '^[0-9]+(\.[0-9]+)?$'; then
+  if ! grep -qE '^[0-9]+(\.[0-9]+)?$' <<<"$composite"; then
     echo "reject: HEALTH_COMPOSITE '$composite' is not a number" >&2
     exit "$EXIT_RESULT_HEALTH_INVALID"
   fi
@@ -124,7 +124,7 @@ cmd_assert_health_result() {
 
   # Narrow to the result block when the delimiters are present; otherwise treat
   # the whole input as the block (an agent may hand us just the fields).
-  if printf '%s\n' "$raw" | grep -q -- '---MSTACK-RESULT---'; then
+  if grep -q -- '---MSTACK-RESULT---' <<<"$raw"; then
     block="$(printf '%s\n' "$raw" | sed -n '/---MSTACK-RESULT---/,/---END---/p')"
   else
     block="$raw"
@@ -187,7 +187,7 @@ cmd_assert_health_result() {
   if [ "$verdict" = "NONE-DECLARED" ] && [ "$composite" = "n/a" ]; then
     exit 0
   fi
-  if ! printf '%s' "$composite" | grep -qE '^[0-9]+(\.[0-9]+)?$'; then
+  if ! grep -qE '^[0-9]+(\.[0-9]+)?$' <<<"$composite"; then
     echo "reject: HEALTH_COMPOSITE '$composite' is not a number" >&2
     exit "$EXIT_RESULT_HEALTH_INVALID"
   fi

@@ -37,6 +37,9 @@ PASSED=0
 fail() { echo "[rule-toggle-smoke] FAIL: $*" >&2; exit 1; }
 ok()   { PASSED=$((PASSED + 1)); echo "[rule-toggle-smoke] ok: $*"; }
 
+command -v jq >/dev/null 2>&1 \
+  || fail "jq not found. NOTHING WAS VERIFIED."
+
 [ -r "$LIB" ] || fail "lib.sh is not readable at $LIB"
 
 # The pre-implementation failure this suite is supposed to produce, named so the
@@ -62,10 +65,9 @@ CFG="$TMP/.mstack/config.json"
 rule_rc() {
   ( cd "$TMP" && bash -c '. "$1/lib.sh"; rule_enabled "$2"' _ "$SCRIPT_DIR" "$1" >/dev/null 2>&1; echo $? )
 }
-# Captured, never piped: rule_mode_line mirrors rule_enabled's exit status, and
-# `set -o pipefail` makes `mode_line ... | grep -q` fail on the DISABLED case
-# because of the function's status rather than the grep's. That produced a
-# failure whose message printed the very string it claimed was missing.
+# These probes inspect the mode line, not its exit status: rule_mode_line
+# deliberately returns nonzero on the DISABLED case. rule_rc checks the
+# exit status separately.
 mode_line() {
   ( cd "$TMP" && bash -c '. "$1/lib.sh"; rule_mode_line "$2"' _ "$SCRIPT_DIR" "$1" 2>/dev/null ) || true
 }
@@ -73,7 +75,7 @@ mode_line() {
 # --- 1. No config file at all -> ENABLED -----------------------------------
 rm -f "$CFG"
 [ "$(rule_rc citation_or_finding)" -eq 0 ] || fail "absent config must mean ENABLED"
-mode_line citation_or_finding | grep -q 'rule citation_or_finding: enabled' \
+grep -q 'rule citation_or_finding: enabled' < <(mode_line citation_or_finding) \
   || fail "absent config must print the enabled mode line, got: $(mode_line citation_or_finding)"
 ok "an absent config resolves to ENABLED and says so"
 
@@ -96,7 +98,7 @@ ok "an explicit true resolves to ENABLED"
 # The ONLY state that buys silence.
 printf '{"rules":{"citation_or_finding":false}}\n' > "$CFG"
 [ "$(rule_rc citation_or_finding)" -ne 0 ] || fail "an explicit false must mean DISABLED"
-mode_line citation_or_finding | grep -q 'rule citation_or_finding: disabled (config)' \
+grep -q 'rule citation_or_finding: disabled (config)' < <(mode_line citation_or_finding) \
   || fail "a disabled rule must say so, got: $(mode_line citation_or_finding)"
 ok "an explicit false resolves to DISABLED and is legible as disabled"
 
@@ -120,14 +122,14 @@ printf '{"rules":{"tui_fixture":false}}\n' > "$CFG"
 for k in citation_or_finding premise_brief amendment_repass; do
   [ "$(rule_rc "$k")" -eq 0 ] || fail "disabling tui_fixture must not disable $k"
 done
-mode_line tui_fixture | grep -q 'rule tui_fixture: disabled (config)' \
+grep -q 'rule tui_fixture: disabled (config)' < <(mode_line tui_fixture) \
   || fail "a disabled tui_fixture must be legible as disabled, got: $(mode_line tui_fixture)"
 # And the converse: every other key off, tui_fixture still on. Without this the
 # assertions above would pass under a switch that only ever disables.
 printf '{"rules":{"citation_or_finding":false,"premise_brief":false,"amendment_repass":false}}\n' > "$CFG"
 [ "$(rule_rc tui_fixture)" -eq 0 ] \
   || fail "disabling every other rule must leave tui_fixture enabled"
-mode_line tui_fixture | grep -q 'rule tui_fixture: enabled' \
+grep -q 'rule tui_fixture: enabled' < <(mode_line tui_fixture) \
   || fail "tui_fixture must announce itself enabled, got: $(mode_line tui_fixture)"
 ok "rules.tui_fixture toggles Rule 3 and only Rule 3, in both directions"
 
@@ -142,14 +144,14 @@ printf '{"rules":{"premise_brief":false}}\n' > "$CFG"
 for k in citation_or_finding tui_fixture amendment_repass; do
   [ "$(rule_rc "$k")" -eq 0 ] || fail "disabling premise_brief must not disable $k"
 done
-mode_line premise_brief | grep -q 'rule premise_brief: disabled (config)' \
+grep -q 'rule premise_brief: disabled (config)' < <(mode_line premise_brief) \
   || fail "a disabled premise_brief must be legible as disabled, got: $(mode_line premise_brief)"
 # The converse: every other key off, premise_brief still on. Without this the
 # assertions above would pass under a switch that only ever disables.
 printf '{"rules":{"citation_or_finding":false,"tui_fixture":false,"amendment_repass":false}}\n' > "$CFG"
 [ "$(rule_rc premise_brief)" -eq 0 ] \
   || fail "disabling every other rule must leave premise_brief enabled"
-mode_line premise_brief | grep -q 'rule premise_brief: enabled' \
+grep -q 'rule premise_brief: enabled' < <(mode_line premise_brief) \
   || fail "premise_brief must announce itself enabled, got: $(mode_line premise_brief)"
 ok "rules.premise_brief toggles Rule 4 and only Rule 4, in both directions"
 
@@ -165,14 +167,14 @@ printf '{"rules":{"amendment_repass":false}}\n' > "$CFG"
 for k in citation_or_finding tui_fixture premise_brief; do
   [ "$(rule_rc "$k")" -eq 0 ] || fail "disabling amendment_repass must not disable $k"
 done
-mode_line amendment_repass | grep -q 'rule amendment_repass: disabled (config)' \
+grep -q 'rule amendment_repass: disabled (config)' < <(mode_line amendment_repass) \
   || fail "a disabled amendment_repass must be legible as disabled, got: $(mode_line amendment_repass)"
 # The converse: every other key off, amendment_repass still on. Without this the
 # assertions above would pass under a switch that only ever disables.
 printf '{"rules":{"citation_or_finding":false,"tui_fixture":false,"premise_brief":false}}\n' > "$CFG"
 [ "$(rule_rc amendment_repass)" -eq 0 ] \
   || fail "disabling every other rule must leave amendment_repass enabled"
-mode_line amendment_repass | grep -q 'rule amendment_repass: enabled' \
+grep -q 'rule amendment_repass: enabled' < <(mode_line amendment_repass) \
   || fail "amendment_repass must announce itself enabled, got: $(mode_line amendment_repass)"
 ok "rules.amendment_repass toggles Rule 2 and only Rule 2, in both directions"
 

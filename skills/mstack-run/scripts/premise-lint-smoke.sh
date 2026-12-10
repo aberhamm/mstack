@@ -38,6 +38,9 @@ PASSED=0
 fail() { echo "[premise-lint-smoke] FAIL: $*" >&2; exit 1; }
 ok()   { PASSED=$((PASSED + 1)); echo "[premise-lint-smoke] ok: $*"; }
 
+command -v jq >/dev/null 2>&1 \
+  || fail "jq not found. NOTHING WAS VERIFIED."
+
 [ -f "$PL" ] || fail "premise-lint.sh does not exist yet — implement it (this is the expected pre-implementation failure)"
 
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/premise-lint-smoke-XXXXXX")"

@@ -10,6 +10,33 @@ ROOT="$(repo_root)"
 HISTORY_FILE="$ROOT/.mstack/health-history.jsonl"
 PLAN_ID="${PLAN_ID:-}"
 
+# A health run needs every command and weight. Load the complete section once:
+# spawning config.sh (and therefore Bash, Git, and jq) per field made one tiny
+# fixture run take tens of seconds under Git Bash on Windows.
+HEALTH_CONFIG_LOADED=false
+
+load_health_config() {
+  [ "$HEALTH_CONFIG_LOADED" = true ] && return 0
+  local snapshot cat cmd weight count=0 command_var weight_var
+  snapshot="$(mktemp "${TMPDIR:-/tmp}/mstack-health-config-XXXXXX")"
+  if ! bash "$SCRIPT_DIR/config.sh" health-snapshot > "$snapshot"; then
+    rm -f "$snapshot"
+    return 1
+  fi
+  while IFS= read -r -d '' cat &&
+        IFS= read -r -d '' cmd &&
+        IFS= read -r -d '' weight; do
+    command_var="HEALTH_COMMAND_$cat"
+    weight_var="HEALTH_WEIGHT_$cat"
+    printf -v "$command_var" '%s' "$cmd"
+    printf -v "$weight_var" '%s' "$weight"
+    count=$((count + 1))
+  done < "$snapshot"
+  rm -f "$snapshot"
+  [ "$count" -eq 6 ] || return 1
+  HEALTH_CONFIG_LOADED=true
+}
+
 # Score a tool's output. Args: category, exit_code, output
 score_category() {
   local cat="$1" exit_code="$2" output="$3"
@@ -112,8 +139,8 @@ collect_shell_files() {
 # Explicitly configured command for a category: config first, then the tracked
 # `## Health Stack` section of project guidance. Empty when neither declares one.
 configured_cmd() {
-  local cat="$1" cmd=""
-  cmd="$(bash "$SCRIPT_DIR/config.sh" get "health.commands.$cat" 2>/dev/null || true)"
+  local cat="$1" command_var="HEALTH_COMMAND_$1" cmd=""
+  cmd="${!command_var:-}"
   if [ -n "$cmd" ]; then printf '%s\n' "$cmd"; return 0; fi
 
   local doc
@@ -167,14 +194,14 @@ emit_failure() {
 
 # --- Weights: ONE source of truth (plan 065) --------------------------------
 #
-# `config.sh get` already falls back to its own `DEFAULT_CONFIG`, so a literal
-# fallback here would only ever fire when config.sh itself is broken — and it
-# would then score the repo against a DIFFERENT weight set than the one the
-# config advertises. That divergence (25/20/30/15/10 here vs 20/15/25/20/10/10
-# there) is the bug. Fail closed instead: no literals, no silent second rubric.
+# `config.sh health-snapshot` applies `DEFAULT_CONFIG`, so a literal fallback
+# here would only ever fire when config.sh itself is broken — and it would then
+# score the repo against a DIFFERENT weight set than the one the config
+# advertises. That divergence (25/20/30/15/10 here vs 20/15/25/20/10/10 there)
+# is the bug. Fail closed instead: no literals, no silent second rubric.
 weight_for() {
-  local cat="$1" val
-  val="$(bash "$SCRIPT_DIR/config.sh" get "health.weights.$cat" 2>/dev/null || true)"
+  local cat="$1" weight_var="HEALTH_WEIGHT_$1" val=""
+  val="${!weight_var:-}"
   case "$val" in
     ''|*[!0-9]*) return 1 ;;
   esac
@@ -202,7 +229,7 @@ cmd_detect() {
         ;;
       lint)
         if [ -f "$ROOT/biome.json" ] || [ -f "$ROOT/biome.jsonc" ]; then echo "lint:npx biome check ."; continue; fi
-        if find "$ROOT" -maxdepth 1 \( -name 'eslint.config.*' -o -name '.eslintrc*' \) -print -quit | grep -q .; then echo "lint:npx eslint ."; continue; fi
+        if [ -n "$(find "$ROOT" -maxdepth 1 \( -name 'eslint.config.*' -o -name '.eslintrc*' \) -print -quit)" ]; then echo "lint:npx eslint ."; continue; fi
         if [ -f "$ROOT/pyproject.toml" ] && grep -q "ruff" "$ROOT/pyproject.toml" 2>/dev/null; then echo "lint:ruff check ."; continue; fi
         ;;
       test)
@@ -215,8 +242,8 @@ cmd_detect() {
       e2e)
         if [ -f "$ROOT/package.json" ] && grep -q '"test:e2e"' "$ROOT/package.json" 2>/dev/null; then echo "e2e:npm run test:e2e"; continue; fi
         if [ -f "$ROOT/package.json" ] && grep -q '"test:playwright"' "$ROOT/package.json" 2>/dev/null; then echo "e2e:npm run test:playwright"; continue; fi
-        if find "$ROOT" -maxdepth 1 -name 'playwright.config.*' -print -quit | grep -q .; then echo "e2e:npx playwright test"; continue; fi
-        if find "$ROOT" -maxdepth 1 -name 'cypress.config.*' -print -quit | grep -q .; then echo "e2e:npx cypress run"; continue; fi
+        if [ -n "$(find "$ROOT" -maxdepth 1 -name 'playwright.config.*' -print -quit)" ]; then echo "e2e:npx playwright test"; continue; fi
+        if [ -n "$(find "$ROOT" -maxdepth 1 -name 'cypress.config.*' -print -quit)" ]; then echo "e2e:npx cypress run"; continue; fi
         if [ -f "$ROOT/package.json" ] && grep -q '"test:cypress"' "$ROOT/package.json" 2>/dev/null; then echo "e2e:npm run test:cypress"; continue; fi
         ;;
       deadcode)
@@ -520,6 +547,18 @@ cmd_trend() {
   [ -f "$HISTORY_FILE" ] || { echo "NO_HISTORY"; exit 2; }
   tail -"$count" "$HISTORY_FILE"
 }
+
+case "${1:-run}" in
+  run)
+    load_health_config || emit_failure "config-unreadable" \
+      "could not read the health config snapshot — refusing to detect or score
+       against partial configuration. Check .mstack/config.json, or run
+       'bash skills/mstack-run/scripts/config.sh reset'."
+    ;;
+  detect|raw)
+    load_health_config || die "could not read health configuration"
+    ;;
+esac
 
 case "${1:-run}" in
   detect) cmd_detect ;;

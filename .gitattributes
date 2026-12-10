@@ -1,6 +1,1 @@
-# Shell entrypoints must remain executable by Bash on Windows and Unix.
-*.sh text eol=lf
-/setup text eol=lf
-/bin/* text eol=lf
-/.githooks/* text eol=lf
-/skills/mstack-run/hooks/* text eol=lf
+* text=auto eol=lf

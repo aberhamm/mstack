@@ -258,6 +258,9 @@ _MSTACK_REPO_ROOT=""
 repo_root() {
   [ -n "$_MSTACK_REPO_ROOT" ] && { echo "$_MSTACK_REPO_ROOT"; return; }
   _MSTACK_REPO_ROOT="$(git rev-parse --show-toplevel 2>/dev/null || echo "$PWD")"
+  # Git for Windows emits C:/ paths; Bash uses /c/. Normalize to the same
+  # lexical form as callers' plain `pwd` without resolving macOS symlinks.
+  _MSTACK_REPO_ROOT="$(cd "$_MSTACK_REPO_ROOT" && pwd)" || return 1
   echo "$_MSTACK_REPO_ROOT"
 }
 

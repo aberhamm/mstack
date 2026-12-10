@@ -60,6 +60,21 @@ run_rc "$EXIT_GATE_NOT_COMPLETABLE" "required-but-unrecorded not completable" \
 run_rc 0 "all-recorded completable" \
   assert-completable "$FIX/all-recorded.md"
 
+# Direct fixture paths remain readable from outside their repository, including
+# spaces. Reading a plan does not require it to belong to the current checkout.
+PATH_TMP="$(mktemp -d "${TMPDIR:-/tmp}/review-gate-path-XXXXXX")"
+CLEAN+=("$PATH_TMP")
+cp "$FIX/all-recorded.md" "$PATH_TMP/approved plan.md"
+(
+  cd "$PATH_TMP"
+  run_rc 0 "absolute plan path with spaces is completable" \
+    assert-completable "$PATH_TMP/approved plan.md"
+  run_rc 0 "external fixture path is completable" \
+    assert-completable "$FIX/all-recorded.md"
+  run_rc "$EXIT_GATE_NOT_COMPLETABLE" "external unrecorded plan still fails closed" \
+    assert-completable "$FIX/required-unrecorded.md"
+)
+
 # --- Hook self-refresh -----------------------------------------------------
 
 HOOK_TMP="$(mktemp -d "${TMPDIR:-/tmp}/review-gate-hook-refresh-XXXXXX")"

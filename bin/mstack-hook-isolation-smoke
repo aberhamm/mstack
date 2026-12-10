@@ -16,6 +16,8 @@ baseline="$(git -C "$FIXTURE/primary" rev-parse HEAD)"
 git -C "$FIXTURE/primary" worktree add --quiet --detach "$FIXTURE/linked" HEAD
 mkdir -p "$FIXTURE/linked/.githooks" "$FIXTURE/linked/skills/mstack-run/scripts"
 cp "$SOURCE_ROOT/skills/mstack-run/hooks/pre-commit" "$FIXTURE/linked/.githooks/pre-commit"
+cp "$SOURCE_ROOT/skills/mstack-run/scripts/repo-smoke.sh" "$FIXTURE/linked/skills/mstack-run/scripts/repo-smoke.sh"
+chmod +x "$FIXTURE/linked/skills/mstack-run/scripts/repo-smoke.sh"
 chmod +x "$FIXTURE/linked/.githooks/pre-commit"
 cat > "$FIXTURE/linked/skills/mstack-run/scripts/script-mode-smoke.sh" <<'SCRIPT'
 #!/usr/bin/env bash
@@ -28,7 +30,7 @@ git init --quiet "$fixture/repo"
 git -C "$fixture/repo" config user.name child
 SCRIPT
 git -C "$FIXTURE/linked" config core.hooksPath .githooks
-git -C "$FIXTURE/linked" add .githooks/pre-commit skills/mstack-run/scripts/script-mode-smoke.sh
+git -C "$FIXTURE/linked" add .githooks/pre-commit skills/mstack-run/scripts/repo-smoke.sh skills/mstack-run/scripts/script-mode-smoke.sh
 git -C "$FIXTURE/linked" commit -qm 'exercise actual hook environment'
 [ "$(git -C "$FIXTURE/primary" rev-parse HEAD)" = "$baseline" ]
 [ "$(git -C "$FIXTURE/primary" rev-parse --is-bare-repository)" = false ]

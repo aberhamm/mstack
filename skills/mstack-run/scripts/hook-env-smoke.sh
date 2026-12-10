@@ -12,6 +12,8 @@ git init -q "$outer"
 git -C "$outer" config user.name Fixture
 git -C "$outer" config user.email fixture@example.invalid
 cp "${1:-$SCRIPT_DIR/../hooks/pre-commit}" "$outer/.githooks/pre-commit"
+cp "$SCRIPT_DIR/repo-smoke.sh" "$outer/skills/mstack-run/scripts/repo-smoke.sh"
+chmod +x "$outer/skills/mstack-run/scripts/repo-smoke.sh"
 cat > "$outer/skills/mstack-run/scripts/script-mode-smoke.sh" <<'INNER'
 #!/usr/bin/env bash
 set -euo pipefail

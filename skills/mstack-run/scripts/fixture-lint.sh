@@ -233,8 +233,7 @@ _match_keyword() {
   MATCHED_KW=""; MATCHED_LINE=""
 
   # The tier gate.
-  printf '%s\n' "$text" \
-    | grep -qiE "$(_kw_regex "$(_alt "${TUI_KEYWORDS_STRONG[@]}")")" || return 1
+  grep -qiE "$(_kw_regex "$(_alt "${TUI_KEYWORDS_STRONG[@]}")")" <<<"$text" || return 1
 
   local effective=("${TUI_KEYWORDS_STRONG[@]}" "${TUI_KEYWORDS_WEAK[@]}")
   MATCHED_LINE="$(printf '%s\n' "$text" \
@@ -246,7 +245,7 @@ _match_keyword() {
   [ -n "$MATCHED_LINE" ] || MATCHED_LINE="(no line captured)"
 
   for kw in "${effective[@]}"; do
-    if printf '%s' "$MATCHED_LINE" | grep -qiE "$(_kw_regex "$kw")"; then
+    if grep -qiE "$(_kw_regex "$kw")" <<<"$MATCHED_LINE"; then
       MATCHED_KW="$kw"
       return 0
     fi
@@ -328,7 +327,7 @@ cmd_lint() {
 
   root="$(repo_root)"
   rel="$(_plan_relpath_fl "$arg")" || die "cannot resolve plan: $arg"
-  case "$rel" in /*) abs="$rel" ;; *) abs="$root/$rel" ;; esac
+  case "$rel" in /*|[A-Za-z]:[\\/]*) abs="$rel" ;; *) abs="$root/$rel" ;; esac
   [ -r "$abs" ] || die "plan file not readable: $abs"
 
   echo "fixture-lint: $rel"
@@ -372,7 +371,7 @@ $(_verification "$abs")"
   local p abs_p absent="" undated=""
   while IFS= read -r p; do
     [ -n "$p" ] || continue
-    case "$p" in /*) abs_p="$p" ;; *) abs_p="$root/$p" ;; esac
+    case "$p" in /*|[A-Za-z]:[\\/]*) abs_p="$p" ;; *) abs_p="$root/$p" ;; esac
     if [ ! -e "$abs_p" ]; then
       absent="${absent}${p} "
       continue

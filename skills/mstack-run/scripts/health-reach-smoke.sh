@@ -38,6 +38,9 @@ PASSED=0
 fail() { echo "[health-reach-smoke] FAIL: $*" >&2; exit 1; }
 ok()   { PASSED=$((PASSED + 1)); echo "[health-reach-smoke] ok: $*"; }
 
+command -v jq >/dev/null 2>&1 \
+  || fail "jq not found. NOTHING WAS VERIFIED."
+
 [ -f "$HR" ] || fail "health-reach.sh does not exist yet — implement it (this is the expected pre-implementation failure)"
 
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/health-reach-smoke-XXXXXX")"
@@ -136,16 +139,16 @@ rc_hr()  { ( cd "$TMP" && PATH="$TMP/stub:$PATH" bash "$HR" reach 070 >/dev/null
 # and blocking.
 set_test_cmd 'pytest -k "not impersonation"'
 out="$(run_hr)"; rc="$(rc_hr)"
-printf '%s' "$out" | grep -q 'UNREACHABLE' \
+grep -q 'UNREACHABLE' <<<"$out" \
   || fail "the -k-excluded test must be UNREACHABLE: $out"
-printf '%s' "$out" | grep -q 'test_curl_cffi_impersonation_guard.py' \
+grep -q 'test_curl_cffi_impersonation_guard.py' <<<"$out" \
   || fail "the finding must NAME the excluded file: $out"
 [ "$rc" -eq "$EXIT_HEALTH_UNREACHABLE" ] \
   || fail "expected exit $EXIT_HEALTH_UNREACHABLE for an unreachable test, got $rc"
 ok "a -k filter excluding a declared test is UNREACHABLE and blocking (exit $rc)"
 
 # The report must show the selector responsible, or the finding is unactionable.
-printf '%s' "$out" | grep -q 'not impersonation' \
+grep -q 'not impersonation' <<<"$out" \
   || fail "the finding must show the excluding command/selector: $out"
 ok "the finding names the selector that excludes it"
 
@@ -153,8 +156,8 @@ ok "the finding names the selector that excludes it"
 # Without this, case 1 could pass for the wrong reason (e.g. always UNREACHABLE).
 set_test_cmd 'pytest'
 out="$(run_hr)"; rc="$(rc_hr)"
-printf '%s' "$out" | grep -q 'REACHABLE' || fail "unfiltered command should be REACHABLE: $out"
-printf '%s' "$out" | grep -q 'UNREACHABLE' && fail "unfiltered command must not report UNREACHABLE: $out"
+grep -q 'REACHABLE' <<<"$out" || fail "unfiltered command should be REACHABLE: $out"
+grep -q 'UNREACHABLE' <<<"$out" && fail "unfiltered command must not report UNREACHABLE: $out"
 [ "$rc" -eq 0 ] || fail "expected exit 0 when every declared test is reachable, got $rc"
 ok "the same plan under an unfiltered command is REACHABLE (exit 0)"
 
@@ -170,8 +173,8 @@ ok "excluding an undeclared test is not a finding"
 # lesson). Report loudly, exit 0.
 set_test_cmd 'make test'
 out="$(run_hr)"
-printf '%s' "$out" | grep -q 'UNKNOWN' || fail "unrecognized runner must report UNKNOWN: $out"
-printf '%s' "$out" | grep -qi 'not verified' \
+grep -q 'UNKNOWN' <<<"$out" || fail "unrecognized runner must report UNKNOWN: $out"
+grep -qi 'not verified' <<<"$out" \
   || fail "UNKNOWN must say it is NOT verified, never imply coverage: $out"
 # NEGATIVE assertion, and it is the one with teeth. The positive check above was
 # satisfiable by a SECOND 'not verified' line further down the same output, so
@@ -179,7 +182,7 @@ printf '%s' "$out" | grep -qi 'not verified' \
 # verified by negative control. A test that cannot fail for the regression it
 # targets is decoration. Assert the claim is ABSENT, not merely that a denial
 # appears somewhere.
-printf '%s' "$out" | grep -qiE '(are|is) covered' \
+grep -qiE '(are|is) covered' <<<"$out" \
   && fail "UNKNOWN must never claim coverage: $out"
 [ "$(rc_hr)" -eq 0 ] || fail "UNKNOWN should report, not block"
 ok "an unrecognized runner reports UNKNOWN and not-verified, without blocking"
@@ -231,9 +234,9 @@ PLAN
 set_test_cmd 'pytest'
 out="$( cd "$TMP" && PATH="$TMP/stub:$PATH" bash "$HR" reach 072 2>&1 )"
 rc="$( cd "$TMP" && PATH="$TMP/stub:$PATH" bash "$HR" reach 072 >/dev/null 2>&1; echo $? )"
-printf '%s' "$out" | grep -q 'PENDING' \
+grep -q 'PENDING' <<<"$out" \
   || fail "a declared-but-uncreated test must be PENDING, not UNREACHABLE: $out"
-printf '%s' "$out" | grep -q 'UNREACHABLE' \
+grep -q 'UNREACHABLE' <<<"$out" \
   && fail "a file that does not exist yet must NOT be reported UNREACHABLE: $out"
 [ "$rc" -eq 0 ] || fail "PENDING must not block (that over-block is what gets a check bypassed), got $rc"
 ok "a declared-but-uncreated test is PENDING and does not block"

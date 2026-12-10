@@ -58,13 +58,13 @@ rc_vl()  { ( cd "$TMP" && bash "$VL" probe "$1" >/dev/null 2>&1; echo $? ); }
 # --- 1. Catches a check that cannot work -----------------------------------
 P="$(mkplan 901 '[cmd] `test -f docs/architecture/nope.md`')"
 out="$(run_vl "$P")"; rc="$(rc_vl "$P")"
-printf '%s' "$out" | grep -q 'BROKEN' || fail "missing path should be BROKEN: $out"
+grep -q 'BROKEN' <<<"$out" || fail "missing path should be BROKEN: $out"
 [ "$rc" -eq "$EXIT_VERIFY_BROKEN" ] || fail "expected exit $EXIT_VERIFY_BROKEN, got $rc"
 ok "a check against a nonexistent path is BROKEN (exit $EXIT_VERIFY_BROKEN)"
 
 # A check that does work must stay quiet and exit 0.
 P="$(mkplan 902 '[cmd] `test -f README.md`')"
-printf '%s' "$(run_vl "$P")" | grep -q 'OK ' || fail "working check should be OK"
+grep -q 'OK ' < <(run_vl "$P") || fail "working check should be OK"
 [ "$(rc_vl "$P")" -eq 0 ] || fail "working check should exit 0"
 ok "a working check is OK (exit 0)"
 
@@ -73,7 +73,7 @@ ok "a working check is OK (exit 0)"
 # half and report BROKEN for the wrong reason.
 P="$(mkplan 903 '[assert] `test -n "$(ls docs/ -R | grep -i nothinghere)"`')"
 out="$(run_vl "$P")"
-printf '%s' "$out" | grep -q 'grep -i nothinghere)"' \
+grep -q 'grep -i nothinghere)"' <<<"$out" \
   || fail "composite command was truncated by the assert split: $out"
 ok "pipe inside \$(...) does not split the command"
 
@@ -88,7 +88,7 @@ P="$(mkplan 904 \
   '[cmd] `echo pwned > canary.txt`' \
   '[cmd] `test -f README.md `echo x``')"
 out="$(run_vl "$P")"
-printf '%s' "$out" | grep -q 'OK ' && fail "an unsafe check was executed: $out"
+grep -q 'OK ' <<<"$out" && fail "an unsafe check was executed: $out"
 [ -f "$TMP/canary.txt" ] || fail "SECURITY: canary was deleted — an unsafe check ran"
 [ "$(cat "$TMP/canary.txt")" = "canary" ] || fail "SECURITY: canary was overwritten"
 ok "injection attempts are all UNPROBED and nothing executed (canary intact)"
@@ -96,14 +96,14 @@ ok "injection attempts are all UNPROBED and nothing executed (canary intact)"
 # A word that merely CONTAINS a dangerous name is not dangerous. An earlier
 # draft blacklisted the substring `curl` and refused `grep -q "curl_cffi"`.
 P="$(mkplan 905 '[cmd] `grep -q "hello" README.md`')"
-printf '%s' "$(run_vl "$P")" | grep -q 'OK ' || fail "safe grep should probe"
+grep -q 'OK ' < <(run_vl "$P") || fail "safe grep should probe"
 P="$(mkplan 906 '[cmd] `grep -q "curl_cffi" README.md`')"
 # The point of this case is "probed, not REFUSED". PENDING is a probed state
 # (README.md exists, the grep simply does not match yet), so it belongs in the
 # accepted set alongside BROKEN/OK — narrowing it back to BROKEN|OK would make
 # this assert the old BROKEN/PENDING conflation instead of the refusal it is
 # actually guarding.
-printf '%s' "$(run_vl "$P")" | grep -qE 'BROKEN|OK |PENDING' \
+grep -qE 'BROKEN|OK |PENDING' < <(run_vl "$P") \
   || fail "grep for a string containing 'curl' must still be probed, not refused"
 ok "a dangerous NAME inside an argument does not block probing"
 
@@ -113,9 +113,9 @@ ok "a dangerous NAME inside an argument does not block probing"
 # already-shipped plans ever probed clean.
 P="$(mkplan 909 '[cmd] `grep -q "NOT_YET_WRITTEN_TOKEN" README.md`')"
 out="$(run_vl "$P")"; rc="$(rc_vl "$P")"
-printf '%s' "$out" | grep -q 'PENDING' \
+grep -q 'PENDING' <<<"$out" \
   || fail "a post-condition on an EXISTING file must be PENDING, not BROKEN: $out"
-printf '%s' "$out" | grep -q 'BROKEN' \
+grep -q 'BROKEN' <<<"$out" \
   && fail "a post-condition must not be reported BROKEN: $out"
 [ "$rc" -eq 0 ] || fail "PENDING must not gate; expected exit 0, got $rc"
 ok "a post-condition against an existing file is PENDING and does not gate"
@@ -127,7 +127,7 @@ ok "a post-condition against an existing file is PENDING and does not gate"
   printf '%s\n' "## Verification" "" '- [cmd] `test -f src/brand-new.sh`'
 } > "$TMP/docs/plans/910-p.md"
 out="$(run_vl "$TMP/docs/plans/910-p.md")"; rc="$(rc_vl "$TMP/docs/plans/910-p.md")"
-printf '%s' "$out" | grep -q 'PENDING' \
+grep -q 'PENDING' <<<"$out" \
   || fail "a missing path the plan declares must be PENDING: $out"
 [ "$rc" -eq 0 ] || fail "declared-missing-path must not gate; got $rc"
 ok "a missing path the plan declares it creates is PENDING, not BROKEN"
@@ -137,7 +137,7 @@ ok "a missing path the plan declares it creates is PENDING, not BROKEN"
 # unreachable for the class it was built to catch.
 P="$(mkplan 911 '[cmd] `grep -q "anything" docs/architecture/never-exists.md`')"
 out="$(run_vl "$P")"; rc="$(rc_vl "$P")"
-printf '%s' "$out" | grep -q 'BROKEN' \
+grep -q 'BROKEN' <<<"$out" \
   || fail "an undeclared missing path must stay BROKEN: $out"
 [ "$rc" -eq "$EXIT_VERIFY_BROKEN" ] || fail "undeclared missing path must gate; got $rc"
 ok "an undeclared missing path is still BROKEN (the fix did not soften the gate)"
@@ -146,7 +146,7 @@ ok "an undeclared missing path is still BROKEN (the fix did not soften the gate)
 # Counting it as one would invent a phantom missing path and a phantom BROKEN.
 P="$(mkplan 912 '[cmd] `grep -q "docs/nope/phantom.md" README.md`')"
 out="$(run_vl "$P")"
-printf '%s' "$out" | grep -q 'PENDING' \
+grep -q 'PENDING' <<<"$out" \
   || fail "a quoted path-shaped PATTERN must not be read as a file operand: $out"
 ok "a path-shaped string inside quotes is not treated as a file operand"
 
@@ -162,15 +162,15 @@ ok "a path-shaped string inside quotes is not treated as a file operand"
 # so this is a dead check and must never read as OK again.
 P="$(mkplan 913 '[assert] `git ls-files -s docs/plans/does-not-exist.sh` output contains 100755')"
 out="$(run_vl "$P")"
-printf '%s' "$out" | grep -q 'OK ' \
+grep -q 'OK ' <<<"$out" \
   && fail "REGRESSION: a provably false [assert] reported OK: $out"
-printf '%s' "$out" | grep -qE 'BROKEN|PENDING' \
+grep -qE 'BROKEN|PENDING' <<<"$out" \
   || fail "a provably false [assert] must be BROKEN or PENDING: $out"
 ok "an [assert] whose expectation cannot hold is never OK"
 
 # ...and the expectation words must not reach the command. If they do, the
 # report echoes them back as part of what it ran.
-printf '%s' "$out" | grep -q 'output contains 100755' \
+grep -q 'output contains 100755' <<<"$out" \
   && fail "the prose tail was appended to the probed command: $out"
 ok "the prose tail is never appended to the probed command"
 
@@ -178,9 +178,9 @@ ok "the prose tail is never appended to the probed command"
 # the report says which literal it matched.
 P="$(mkplan 914 '[assert] `git ls-files -s README.md` output contains 100644')"
 out="$(run_vl "$P")"; rc="$(rc_vl "$P")"
-printf '%s' "$out" | grep -q 'OK ' \
+grep -q 'OK ' <<<"$out" \
   || fail "a satisfied house-form assert must be OK: $out"
-printf '%s' "$out" | grep -q 'output contains the expected literal: 100644' \
+grep -q 'output contains the expected literal: 100644' <<<"$out" \
   || fail "the matched literal must be reported: $out"
 [ "$rc" -eq 0 ] || fail "a satisfied assert must exit 0, got $rc"
 ok "a house-form assert whose literal IS in the output is OK"
@@ -189,16 +189,16 @@ ok "a house-form assert whose literal IS in the output is OK"
 # If this still reports OK, the check is decorative.
 P="$(mkplan 915 '[assert] `git ls-files -s README.md` output contains 100755')"
 out="$(run_vl "$P")"; rc="$(rc_vl "$P")"
-printf '%s' "$out" | grep -q 'OK ' \
+grep -q 'OK ' <<<"$out" \
   && fail "changing the expected literal did not flip the verdict — the expectation is not checked: $out"
-printf '%s' "$out" | grep -q 'PENDING' \
+grep -q 'PENDING' <<<"$out" \
   || fail "an unmet literal on an EXISTING path must be PENDING: $out"
-printf '%s' "$out" | grep -q 'does not contain the expected literal YET: 100755' \
+grep -q 'does not contain the expected literal YET: 100755' <<<"$out" \
   || fail "the unmet literal must be named: $out"
 # PENDING, never BROKEN: an unmet expectation is the normal pre-implementation
 # state, exactly like the exit-code PENDING above. Promoting it to BROKEN is
 # the over-block this script already shipped once.
-printf '%s' "$out" | grep -q 'BROKEN' \
+grep -q 'BROKEN' <<<"$out" \
   && fail "an unmet expectation must not be BROKEN: $out"
 [ "$rc" -eq 0 ] || fail "an unmet expectation must not gate; got $rc"
 ok "an unmet expectation flips OK -> PENDING and does not gate"
@@ -208,8 +208,8 @@ ok "an unmet expectation flips OK -> PENDING and does not gate"
 # so silence is never mistaken for verification.
 P="$(mkplan 916 '[assert] test -f README.md')"
 out="$(run_vl "$P")"
-printf '%s' "$out" | grep -q 'OK ' || fail "a bare-command assert must still be OK: $out"
-printf '%s' "$out" | grep -q 'no machine-checkable output expectation' \
+grep -q 'OK ' <<<"$out" || fail "a bare-command assert must still be OK: $out"
+grep -q 'no machine-checkable output expectation' <<<"$out" \
   || fail "an assert with no extractable literal must say so: $out"
 ok "a bare-command assert is unchanged and declares its output unverified"
 
@@ -220,7 +220,7 @@ P="$(mkplan 917 \
   '[assert] `test -f README.md` — the file the plan reads' \
   '[assert] `grep -c "hello" README.md` output is >= 1')"
 out="$(run_vl "$P")"
-printf '%s' "$out" | grep -q 'the file the plan reads' \
+grep -q 'the file the plan reads' <<<"$out" \
   && fail "an em-dash comment leaked into the probed command: $out"
 [ "$(printf '%s' "$out" | grep -c 'no machine-checkable output expectation')" -eq 2 ] \
   || fail "prose and numeric-predicate tails must both report no literal: $out"
@@ -233,7 +233,7 @@ ok "prose and numeric tails yield no expectation and are reported as unchecked"
 # new tail path lives.
 P="$(mkplan 918 '[assert] `test -f README.md `echo x``')"
 out="$(run_vl "$P")"
-printf '%s' "$out" | grep -q 'OK ' \
+grep -q 'OK ' <<<"$out" \
   && fail "SECURITY: a multi-span body was split and its safe half reported OK: $out"
 [ -f "$TMP/canary.txt" ] || fail "SECURITY: canary was deleted"
 ok "a multi-span [assert] body is not split into a safe-looking half"
@@ -252,20 +252,20 @@ chmod +x "$STUB/pytest"
 
 P="$(mkplan 907 '[cmd] `pytest tests/ -m browser -q`')"
 out="$( cd "$TMP" && PATH="$STUB:$PATH" STUB_COLLECT="" bash "$VL" probe "$P" 2>&1 )"
-printf '%s' "$out" | grep -q 'collects ZERO tests' \
+grep -q 'collects ZERO tests' <<<"$out" \
   || fail "zero-collection pytest must be BROKEN: $out"
 ok "pytest selector that collects nothing is BROKEN, not a silent pass"
 
 out="$( cd "$TMP" && PATH="$STUB:$PATH" STUB_COLLECT="tests/test_a.py::test_one" bash "$VL" probe "$P" 2>&1 )"
-printf '%s' "$out" | grep -q 'OK ' || fail "pytest that collects tests should be OK: $out"
+grep -q 'OK ' <<<"$out" || fail "pytest that collects tests should be OK: $out"
 ok "pytest that collects tests is OK"
 
 # --- 5. UNPROBED is never counted as passing -------------------------------
 P="$(mkplan 908 '[cmd] `python manage.py scan --totally-made-up-flag`')"
 out="$(run_vl "$P")"
-printf '%s' "$out" | grep -q 'UNPROBED is NOT a pass' \
+grep -q 'UNPROBED is NOT a pass' <<<"$out" \
   || fail "summary must state that UNPROBED is not a pass"
-printf '%s' "$out" | grep -q 'SUSPECT' \
+grep -q 'SUSPECT' <<<"$out" \
   || fail "a flag appearing nowhere in the repo should be SUSPECT: $out"
 ok "unprobeable check reports SUSPECT and never reads as passing"
 

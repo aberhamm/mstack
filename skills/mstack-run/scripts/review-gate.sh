@@ -94,7 +94,7 @@ _plan_relpath() {
   local arg="$1" root abs out id
   root="$(repo_root)"
   if [ -f "$arg" ]; then
-    abs="$(cd "$(dirname "$arg")" && pwd)/$(basename "$arg")"
+    abs="$(cd "$(dirname "$arg")" && pwd -P)/$(basename "$arg")"
     printf '%s\n' "${abs#"$root"/}"
     return 0
   fi
@@ -108,7 +108,8 @@ _read_target() {
   local arg="$1" root rel
   root="$(repo_root)"
   rel="$(_plan_relpath "$arg")" || die "cannot resolve plan: $arg"
-  local abs="$root/$rel"
+  local abs
+  case "$rel" in /*|[A-Za-z]:[\\/]*) abs="$rel" ;; *) abs="$root/$rel" ;; esac
   [ -f "$abs" ] || die "plan file not found: $abs"
   printf '%s\n' "$abs"
 }
@@ -928,7 +929,7 @@ _chain_prior_hook() {
 
   if [ -n "$prior" ]; then
     case "$prior" in
-      /*) abs_prior="$prior" ;;
+      /*|[A-Za-z]:[\\/]*|\\\\*) abs_prior="$prior" ;;
       *)  abs_prior="$root/$prior" ;;
     esac
   else
@@ -937,7 +938,7 @@ _chain_prior_hook() {
     git_dir="$(git -C "$root" rev-parse --git-dir 2>/dev/null || true)"
     [ -n "$git_dir" ] || return 0
     case "$git_dir" in
-      /*) abs_prior="$git_dir/hooks" ;;
+      /*|[A-Za-z]:[\\/]*|\\\\*) abs_prior="$git_dir/hooks" ;;
       *)  abs_prior="$root/$git_dir/hooks" ;;
     esac
   fi
@@ -948,10 +949,10 @@ _chain_prior_hook() {
   cur_hp="$(git -C "$root" config --get core.hooksPath 2>/dev/null || true)"
   if [ -n "$cur_hp" ]; then
     case "$cur_hp" in
-      /*) abs_cur="$cur_hp" ;;
+      /*|[A-Za-z]:[\\/]*|\\\\*) abs_cur="$cur_hp" ;;
       *)  abs_cur="$root/$cur_hp" ;;
     esac
-    [ "$abs_prior" != "$abs_cur" ] || return 0
+    [ ! "$abs_prior" -ef "$abs_cur" ] || return 0
   fi
 
   prior_hook="$abs_prior/$hook_name"
