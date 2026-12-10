@@ -47,6 +47,13 @@ nothing before it moves, and the review should check that claim.
 
 ## Open Questions For Matthew
 
+**Decided by Matthew (picker, 2026-12-10): "can it prompt the user".** Never
+apply silently. At completion, when a user is present (a watched or scoped
+run), print the footer and ask once whether to move the eligible entries to the
+Trash; apply only on a yes. In an unattended run (`/goal`, loop), report only
+and leave the offer for wrap-up. Wrap-up asks the same question (the Q2
+default). Retention 14 days and Trash are inherited from 102.
+
 1. **Automatic `--apply` at completion?** Default: no, report only. Option:
    apply only to run-state entries of the plan that just finished (its older
    retries), never worktrees. Option: full apply.

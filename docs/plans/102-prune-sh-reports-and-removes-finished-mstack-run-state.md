@@ -113,7 +113,14 @@ worktrees.
 
 ## Open Questions For Matthew
 
-Resolve these at the eng review; the plan states a default for each so the
+**Decided by Matthew (picker, 2026-12-10):** Q1 retention = 14 days (newest
+set per plan always kept). Q2 = move to the Trash. Q3 = never apply silently;
+"can it prompt the user": any removal is proposed to the user as a question
+(N entries, X GB, to the Trash) and `--apply` runs only on a yes. An
+unattended run has no one to ask, so it reports only. Q4 is still open; the
+default list below stands unless the eng review changes it.
+
+Resolve the rest at the eng review; the plan states a default for each so the
 review can approve the default instead.
 
 1. **Retention age.** Default: 14 days since the newest file in the entry
