@@ -72,6 +72,75 @@ bash -eu -c '
   if skill_dir mstack-run 2>/dev/null; then exit 1; fi
 ' _ "$FIXTURE" "$SOURCE_ROOT"
 
+# Every SKILL.md bootstrap, run the way an agent's shell tool runs it (`<shell>
+# -c "<snippet>"`) from an unrelated cwd, through a symlinked personal skills
+# dir (~/.claude/skills/<x> -> checkout). Under zsh BASH_SOURCE is empty, and
+# install-paths.sh once resolved its base from the cwd instead. The checkout is
+# a fixture with a stub update checker, so nothing touches the network or the
+# real repo state.
+zcheckout="$FIXTURE/zcheckout"
+mkdir -p "$zcheckout/bin" "$FIXTURE/zhome/.claude/skills" "$FIXTURE/elsewhere"
+cp -R "$SOURCE_ROOT/skills" "$zcheckout/"
+cat > "$zcheckout/bin/mstack-update-check" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$MSTACK_DIR" >> "$MSTACK_STUB_LOG"
+STUB
+for skill_path in "$zcheckout"/skills/mstack-*; do
+  ln -s "$skill_path" "$FIXTURE/zhome/.claude/skills/$(basename "$skill_path")"
+done
+zreal_run="$(cd "$zcheckout/skills/mstack-run" && pwd -P)"
+zreal_checkout="$(cd "$zcheckout" && pwd -P)"
+for shell_name in bash zsh; do
+  if ! command -v "$shell_name" >/dev/null 2>&1; then
+    echo "[install-paths] SKIP: $shell_name not installed; $shell_name bootstrap cases not run"
+    continue
+  fi
+  for skill_file in "$FIXTURE"/zhome/.claude/skills/mstack-*/SKILL.md; do
+    snippet="$(awk '
+      /^```bash$/ { active=1; next }
+      active && /^```$/ { exit }
+      active && /^MSTACK_SKILL_FILE=/ { print "MSTACK_SKILL_FILE=\"$1\""; next }
+      active { print }
+    ' "$skill_file")"
+    stub_log="$FIXTURE/stub-$shell_name.log"
+    : > "$stub_log"
+    # shellcheck disable=SC2016  # $SKILL_DIR expands in the child shell
+    out="$(cd "$FIXTURE/elsewhere" && HOME="$FIXTURE/zhome" MSTACK_STUB_LOG="$stub_log" \
+      "$shell_name" -c "$snippet"'
+printf "SKILL_DIR=%s\n" "$SKILL_DIR"' _ "$skill_file" 2>&1)" || {
+      printf '[install-paths] FAIL: %s bootstrap of %s:\n%s\n' "$shell_name" "$skill_file" "$out" >&2
+      exit 1
+    }
+    [ "$out" = "SKILL_DIR=$zreal_run" ] || {
+      printf '[install-paths] FAIL: %s bootstrap of %s printed:\n%s\n' "$shell_name" "$skill_file" "$out" >&2
+      exit 1
+    }
+    [ "$(cat "$stub_log")" = "$zreal_checkout" ] || {
+      printf '[install-paths] FAIL: %s mstack_update_check did not reach the checkout for %s\n' "$shell_name" "$skill_file" >&2
+      exit 1
+    }
+  done
+done
+
+# A shell that exposes no source path must fail loudly, never resolve from the
+# cwd, while an explicit MSTACK_SKILL_DIR still works.
+if command -v dash >/dev/null 2>&1; then
+  dash_err="$(cd "$FIXTURE/elsewhere" && HOME="$FIXTURE/zhome" dash -c '
+    . "$1"
+    if skill_dir mstack-run; then exit 1; fi
+    [ "$(MSTACK_SKILL_DIR="$2" skill_dir mstack-run)" = "$3" ]
+  ' _ "$zcheckout/skills/mstack-run/scripts/install-paths.sh" "$zcheckout/skills" "$zreal_run" 2>&1)" || {
+    printf '[install-paths] FAIL: dash fallback:\n%s\n' "$dash_err" >&2
+    exit 1
+  }
+  case "$dash_err" in
+    *"cannot determine its own location"*"location unknown"*) ;;
+    *) printf '[install-paths] FAIL: dash fallback was not loud:\n%s\n' "$dash_err" >&2; exit 1 ;;
+  esac
+else
+  echo "[install-paths] SKIP: dash not installed; unknown-shell fallback case not run"
+fi
+
 for host in codex copilot-vscode copilot-visual-studio; do
   project="$FIXTURE/project $host"
   mkdir -p "$project"
@@ -108,4 +177,4 @@ for scope in .github .agents .claude .copilot .cursor .gemini; do
     done
   )
 done
-echo '[install-paths] copy, symlink, explicit target, missing source, adapters, and hook lookup: ok'
+echo '[install-paths] copy, symlink, bash+zsh bootstraps, unknown-shell fallback, explicit target, missing source, adapters, and hook lookup: ok'

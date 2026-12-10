@@ -825,7 +825,9 @@ skipped when a user says "save to file" up front:
     command, and stop.
   - `spawn_ok=false` → report it exactly as `mstack-handoff` does: the
     current session is untouched, give the manual resume command, and stop
-    — no close question either way.
+    — no close question either way. (Exit 78, `needs-user-decision:
+    orchestrator-kind`, is the one exception: ask the user which kind and
+    re-run via `handoff.sh spawn <summary> --orch-kind <chosen>`.)
 - `available=false` → go straight to `mstack-handoff`'s checkpoint mode:
   write the file, tell the user the resume command, and stop. There is no
   session to spawn into or close.

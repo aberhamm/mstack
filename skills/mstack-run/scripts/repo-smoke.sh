@@ -41,8 +41,8 @@ suites=(
   health-score-smoke wrapup-scan-smoke plan-ref-smoke hook-chain-smoke
   hook-env-smoke pick-next-smoke premise-lint-smoke rule-toggle-smoke
   fixture-lint-smoke brief-content-smoke amendment-repass-smoke
-  wrapup-ending-smoke install-paths-smoke result-gate-smoke waiver-smoke
-  seam-check-smoke
+  wrapup-ending-smoke handoff-spawn-smoke install-paths-smoke result-gate-smoke
+  waiver-smoke seam-check-smoke
 )
 
 # Keep suites with shared writes here, after the isolated batch. The current

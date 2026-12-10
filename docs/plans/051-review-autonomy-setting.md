@@ -1,16 +1,33 @@
 ---
 id: 051
 title: add a review autonomy setting so backlog clearing is not interactive
-status: pending
+status: blocked
 blocked-by: []
 priority: 30
 goal: pipeline-hardening
 allows-migrations: false
-needs-review: none
+needs-review: eng
 review-required: eng
 created: 2026-07-29
 qa: automated
+reviews:
+  - type=eng verdict=changes-requested date=2026-11-11 by=mstack-review
 ---
+
+## Plain-English Summary
+
+Plan reviews used to stop and ask a separate question for every finding, which
+made clearing a backlog of reviews slow even when the answers were obvious. This
+plan adds one setting that chooses how reviews present their decisions: one at
+a time, grouped, or decided automatically with a full written record of each
+choice. Unknown values fall back to the most careful mode, and no mode ever lets
+a review approve a plan on its own authority.
+
+**What changes in the code:** The project settings tool learns a new review
+setting with three allowed values and a safe fallback. The plan checker's review
+step and the code-review skill read it to decide how to present findings. A test
+covers the fallback, and the project guide documents the modes and the fact that
+the external review skills can only honor it where mstack controls the prompt.
 
 ## Requirements
 
@@ -83,3 +100,45 @@ Checks:
 - [cmd] `grep -q "review.autonomy" AGENTS.md`
 - [assert] `grep -c "interactive" skills/mstack-run/scripts/config.sh`
 - [manual] confirm an invalid value warns and falls back to interactive
+
+## Eng review findings (2026-11-11) — changes requested
+
+Recorded verdict: `eng changes-requested`. The guardrails in AC5/AC6 (typo falls
+back to the most conservative mode; `auto` never records or clears a verdict)
+are right. The plan's baseline moved underneath it.
+
+1. **[P1] The "today's behavior" premise is stale, and AC2 is now
+   self-contradictory.** Since `4b1f1b5` (2026-08-31) mstack already batches
+   review decisions: `review.question_batch_size` (1-3, default 3) is validated
+   in `skills/mstack-run/scripts/config.sh` (`cmd_set`, the
+   `review.question_batch_size)` case), and `mstack-plan-doctor` Step 5 injects
+   a "Review-question batching (mstack policy)" block into every review
+   invocation that supersedes one-question-at-a-time pacing. So `interactive`
+   cannot both mean "one AskUserQuestion per finding" (Requirements) and
+   "today's behavior byte for byte" (AC2): today's default is batches of up to
+   3. Decide: does `review.autonomy` subsume `question_batch_size`
+   (`interactive` = batch size 1, `batched` = today's default), sit beside it
+   with an explicit precedence rule, or is only `auto` still needed? Two
+   un-ordered knobs governing the same pacing is the outcome to avoid.
+2. **[P2] Verification does not run the test the plan requires.** The plan
+   creates `config-smoke.sh` but no Verification check runs it; the three
+   greps pass on any string match (`grep -c "interactive" config.sh` proves
+   nothing about fallback), so testability caps at 5/10. Add
+   `bash skills/mstack-run/scripts/config-smoke.sh` and a fallback assertion.
+   Note `config.sh set` already rejects invalid values at write time (the
+   pattern above); AC5's warn-and-fall-back must therefore specify the READ
+   path (a hand-edited or garbled config), mirroring `rule_enabled`/
+   `rule_mode_line` in `lib.sh`, including a printed mode line so a fallback is
+   legible (plan 045 doctrine).
+3. **[P2] `auto` has no defined consumer in mstack-code-review.** The plan
+   lists `skills/mstack-code-review/SKILL.md` as honoring the mode but never
+   says which decision points there are interactive today, so the worker has
+   to guess what "batched" or "auto" changes in that skill. Its frontmatter
+   `allowed-tools` carries no AskUserQuestion and the skill asks no review
+   questions today, so there may be nothing for the setting to govern there.
+   Name the decision points, or drop code-review from scope.
+4. **[P2] `auto` inherits a framework that does not report everything.** The
+   Design reuses plan-doctor's built-in auto-decision framework, whose
+   Mechanical class is "applied without reporting". AC4 requires `auto` to
+   report EVERY decision. State that under `review.autonomy=auto` mechanical
+   decisions are reported too, or AC4 is unmet by construction.
