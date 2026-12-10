@@ -1,7 +1,7 @@
 ---
 id: 058
 title: make record fail closed on unwritable frontmatter and validate review-required tokens
-status: pending
+status: in-progress
 blocked-by: []
 priority: 24
 goal: audit-remediation-roadmap
