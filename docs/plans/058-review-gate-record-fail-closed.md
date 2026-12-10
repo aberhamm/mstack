@@ -1,7 +1,9 @@
 ---
 id: 058
 title: make record fail closed on unwritable frontmatter and validate review-required tokens
-status: in-progress
+status: done
+completed: 2026-12-10
+reviewed: false
 blocked-by: []
 priority: 24
 goal: audit-remediation-roadmap
@@ -207,3 +209,16 @@ the same fix so the pattern cannot fail open again through a future edit.
 The `assert-completable` gate itself was never affected. On Windows the same
 symptom appears for every plan through the doubled-path bug in `repo_root`;
 plan 101 fixes that cause, this part fixes the fail-open response to it.
+
+## Implementation Notes
+
+`cmd_record`'s awk now exits 3 when it never emits the `reviews:` block (`END { if (!printed) exit 3 }`), and also when non-comment text appears before the first fence, so a plan with no frontmatter cannot have its block written between two body horizontal rules; a leading HTML comment, as in the plan template, is still accepted. After the `mv`, `record` re-reads the file with `review_entries` and dies with `record: verify-after-write failed` unless the exact new entry is present. In `main`, `required`, `cleared` and `assert-completable` resolve the target into a checked `local target` and exit 1 when it does not resolve. Part (b) stays deferred. The new smoke cases (`unclosed`/`missing` frontmatter, three `unresolvable` cases) all fail against the pre-fix `review-gate.sh` and pass after the fix; the `assert-committed` and `assert-work-committed` regression cases cover existing behaviour.
+
+**Files changed:**
+
+- `skills/mstack-run/scripts/review-gate.sh` (modified)
+- `skills/mstack-run/scripts/review-gate-smoke.sh` (modified)
+- `CHANGELOG.md` (modified)
+- `docs/plans/058-review-gate-record-fail-closed.md` (modified)
+
+**Commit:** `4a170e7` — `fix(mstack-run): review-gate record and plan lookup fail closed`

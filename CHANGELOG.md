@@ -199,6 +199,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
   delegation for implementation is now mandated rather than implied.
 
 ### Fixed
+- **Review-gate failures no longer look like success.** `record` refuses
+  missing or unclosed frontmatter without changing the plan and verifies that
+  the exact new entry can be read back before reporting success. `required`,
+  `cleared`, and `assert-completable` stop if the plan cannot be resolved.
 - **Bash scripts keep LF line endings on Windows.** Normalize CRLF shell
   entrypoints and helpers to LF, and add Git attributes for shell scripts,
   setup, bin entrypoints, and hooks to prevent CRLF checkouts. Installed skill
