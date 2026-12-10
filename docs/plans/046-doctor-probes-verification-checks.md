@@ -1,9 +1,9 @@
 ---
 id: 046
 title: plan-doctor probes verification checks instead of just counting them
-status: pending
+status: in-progress
 blocked-by: []
-priority:
+priority: 20
 goal:
 allows-migrations: false
 needs-review: none
