@@ -7,6 +7,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 ## [Unreleased]
 
 ### Added
+- **Test reachability checks support Go and Vitest.** Plan-doctor can use
+  their list modes to check selected test files without running the suites.
+  Ambiguous file mappings report `UNKNOWN`.
 - **Paperclip catch-up can read plans from origin.** `paperclip_lifecycle.sh
   catch-up --from-origin` fetches origin's default branch and reads the plan
   files from that commit instead of the working folder, so a checkout that is
@@ -199,6 +202,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
   delegation for implementation is now mandated rather than implied.
 
 ### Fixed
+- **Test collection failures no longer block plans as selector exclusions.**
+  Reachability reports failed collection as `UNKNOWN` and not verified;
+  a valid empty pytest collection still blocks for existing declared tests.
 - **Review-gate failures no longer look like success.** `record` refuses
   missing or unclosed frontmatter without changing the plan and verifies that
   the exact new entry can be read back before reporting success. `required`,

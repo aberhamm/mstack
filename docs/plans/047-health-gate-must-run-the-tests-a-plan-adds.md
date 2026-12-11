@@ -1,7 +1,9 @@
 ---
 id: 047
 title: health gate must prove it runs the tests a plan adds
-status: in-progress
+status: done
+completed: 2026-12-11
+reviewed: false
 blocked-by: []
 priority:
 goal: pipeline-hardening
@@ -151,3 +153,21 @@ Checks:
 - [cmd] `grep -q "selector excludes the code under test" AGENTS.md`
 - [cmd] `grep -q "collection error" skills/mstack-run/scripts/health-reach-smoke.sh`
 - [manual] confirm the `-k` fixture reproduces the original escape before the fix
+
+## Implementation Notes
+
+`health-reach.sh`'s collector now separates "runner answered" from "runner failed". pytest exit 0 or 5 (5 = nothing matched) is a real answer; any other exit, a missing runner, or a failed Jest listing reports UNKNOWN / NOT VERIFIED with exit 0 instead of reading the empty list as UNREACHABLE (exit 34). Go and vitest are added. Go reports a file reachable only when package enumeration pins it to one test file, and an un-inferable `-run` is UNKNOWN. Vitest enumerates with `vitest list` rather than the plan's `vitest --run --reporter=json`, which would execute the suite (deviation, consistent with the list-only rule), and a configured gate that is itself `vitest list` reports UNKNOWN because it never runs tests. The plan-doctor runner-list bullet now names all four runners; Step 3.8 wiring is unchanged.
+
+Verification: the new smoke cases fail against the pre-fix `health-reach.sh` ("collection failure regressions") and all 22 pass after. Manual check, real pytest 7.4.4 in WSL against the `-k` fixture: `-k "not impersonation"` is UNREACHABLE exit 34 both before and after (original escape reproduced and still caught); a `conftest.py` import error (pytest exit 4) was UNREACHABLE exit 34 before and is UNKNOWN exit 0 after.
+
+**Files changed:**
+
+- `skills/mstack-run/scripts/health-reach.sh` (modified)
+- `skills/mstack-run/scripts/health-reach-smoke.sh` (modified)
+- `skills/mstack-plan-doctor/SKILL.md` (modified)
+- `AGENTS.md` (modified)
+- `docs/rules/health-gate-never-silently-no-ops.md` (modified)
+- `CHANGELOG.md` (modified)
+- `docs/plans/047-health-gate-must-run-the-tests-a-plan-adds.md` (modified)
+
+**Commit:** `PENDING`

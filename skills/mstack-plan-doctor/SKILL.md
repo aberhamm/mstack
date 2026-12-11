@@ -1146,10 +1146,10 @@ Four states, and the calibration matters more than the detection:
 - **PENDING** — declared but not created yet. **Reported, never blocking.** A
   plan legitimately declares tests it has not written; blocking here would fail
   every plan before implementation.
-- **UNKNOWN** — runner unrecognized (pytest and jest are supported) or no test
-  command resolvable. **Reported as NOT VERIFIED, never as covered, and not
-  blocking** — blocking every non-pytest repo is how a check earns a permanent
-  bypass, and a bypassed check covers nothing.
+- **UNKNOWN** — no test command is resolvable, the runner is unrecognized, or
+  collection failed or could not prove file reachability. Supported runners:
+  pytest, Jest, Go (`go test`), and Vitest. **Reported as NOT VERIFIED, never
+  as covered, and not blocking.**
 - **REACHABLE** — file exists and is collected.
 
 Do not "simplify" PENDING or UNKNOWN into blocking states. That over-block was

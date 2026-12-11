@@ -21,6 +21,8 @@
 # that models `-k` selection. HONEST SCOPE: the stub exercises this script's
 # parsing and diffing, NOT real pytest `-k` semantics. Real-runner behavior is
 # the [manual] check in plan 047.
+# The Jest, Go, and Vitest stubs also test parsing and status, not real-runner
+# semantics. The Go and Vitest stubs require enumeration-only invocations.
 #
 # Usage: bash skills/mstack-run/scripts/health-reach-smoke.sh
 
@@ -48,7 +50,7 @@ CLEAN+=("$TMP")
 
 # --- Fixture repo -----------------------------------------------------------
 mkdir -p "$TMP/docs/plans" "$TMP/tests" "$TMP/.mstack" "$TMP/stub"
-( cd "$TMP" && git init -q && git config user.email s@e.com && git config user.name s )
+git -C "$TMP" init -q || fail 'could not initialize fixture repo'
 
 # The test the plan adds, plus an unrelated one that the filter keeps.
 cat > "$TMP/tests/test_curl_cffi_impersonation_guard.py" <<'PY'
@@ -84,8 +86,6 @@ Checks:
 - [cmd] `pytest tests/test_curl_cffi_impersonation_guard.py`
 PLAN
 
-( cd "$TMP" && git add -A && git commit -q -m init )
-
 # Stub pytest: models `-k` selection over tests/*.py for --collect-only.
 cat > "$TMP/stub/pytest" <<'STUBEOF'
 #!/usr/bin/env bash
@@ -97,6 +97,9 @@ for a in "$@"; do
   prev="$a"
 done
 case " $* " in *" --collect-only "*) ;; *) exit 0 ;; esac
+if [ -n "${PYTEST_COLLECTION_RC:-}" ]; then
+  exit "$PYTEST_COLLECTION_RC"
+fi
 for f in tests/test_*.py; do
   [ -e "$f" ] || continue
   base="$(basename "$f" .py)"
@@ -118,27 +121,29 @@ chmod +x "$TMP/stub/pytest"
 # invalid JSON, config.sh silently fell back to defaults, and the auto-detected
 # `python -m pytest` was assessed instead of the fixture's command. Case 1 still
 # "passed" — for entirely the wrong reason. Escaping is load-bearing here.
+# Check the round-trip against health-reach's own gate-command line, without
+# spawning config.sh a second time for each case.
 set_test_cmd() {
-  if command -v jq >/dev/null 2>&1; then
-    jq -n --arg c "$1" '{health:{commands:{test:$c}}}' > "$TMP/.mstack/config.json"
-  else
-    local esc="${1//\\/\\\\}"; esc="${esc//\"/\\\"}"
-    printf '{"health":{"commands":{"test":"%s"}}}\n' "$esc" > "$TMP/.mstack/config.json"
-  fi
-  # Guard the fixture itself: an unreadable command here means the test is
-  # measuring the wrong thing, which is worse than failing.
-  local back
-  back="$( cd "$TMP" && bash "$SCRIPT_DIR/config.sh" get health.commands.test 2>/dev/null )"
-  [ "$back" = "$1" ] || fail "fixture config did not round-trip: wrote '$1', read back '$back'"
+  MSYS2_ARG_CONV_EXCL='*' jq -n --arg c "$1" '{health:{commands:{test:$c}}}' > "$TMP/.mstack/config.json" \
+    || fail "could not write fixture command: $1"
+  configured_cmd="$1"
 }
-run_hr() { ( cd "$TMP" && PATH="$TMP/stub:$PATH" bash "$HR" reach 070 2>&1 ); }
-rc_hr()  { ( cd "$TMP" && PATH="$TMP/stub:$PATH" bash "$HR" reach 070 >/dev/null 2>&1; echo $? ); }
+run_hr() {
+  local plan="${1:-docs/plans/070-encrypt.md}" out rc
+  out="$( cd "$TMP" && PATH="$TMP/stub:$PATH" bash "$HR" reach "$plan" 2>&1 )"; rc=$?
+  printf '%s\n' "$out"
+  case "$plan" in
+    docs/plans/071-notests.md) ;;
+    *) grep -Fxq "  gate command: $configured_cmd" <<<"$out" || fail 'fixture config did not round-trip' ;;
+  esac
+  return "$rc"
+}
 
 # --- 1. THE REAL ESCAPE: -k filter excludes the declared test ---------------
 # This is the case that shipped green in production. It must be caught, named,
 # and blocking.
 set_test_cmd 'pytest -k "not impersonation"'
-out="$(run_hr)"; rc="$(rc_hr)"
+out="$(run_hr)"; rc=$?
 grep -q 'UNREACHABLE' <<<"$out" \
   || fail "the -k-excluded test must be UNREACHABLE: $out"
 grep -q 'test_curl_cffi_impersonation_guard.py' <<<"$out" \
@@ -155,7 +160,7 @@ ok "the finding names the selector that excludes it"
 # --- 2. Positive control: no filter, same plan, same files ------------------
 # Without this, case 1 could pass for the wrong reason (e.g. always UNREACHABLE).
 set_test_cmd 'pytest'
-out="$(run_hr)"; rc="$(rc_hr)"
+out="$(run_hr)"; rc=$?
 grep -q 'REACHABLE' <<<"$out" || fail "unfiltered command should be REACHABLE: $out"
 grep -q 'UNREACHABLE' <<<"$out" && fail "unfiltered command must not report UNREACHABLE: $out"
 [ "$rc" -eq 0 ] || fail "expected exit 0 when every declared test is reachable, got $rc"
@@ -164,7 +169,7 @@ ok "the same plan under an unfiltered command is REACHABLE (exit 0)"
 # --- 3. A filter that excludes an UNRELATED test is not a finding -----------
 # Only the files the plan DECLARES matter; a gate may legitimately skip others.
 set_test_cmd 'pytest -k "not unrelated"'
-[ "$(rc_hr)" -eq 0 ] || fail "excluding a test the plan does not declare must not block"
+run_hr >/dev/null || fail "excluding a test the plan does not declare must not block"
 ok "excluding an undeclared test is not a finding"
 
 # --- 4. UNKNOWN runner: never silently 'covered' ---------------------------
@@ -172,7 +177,7 @@ ok "excluding an undeclared test is not a finding"
 # how a check earns itself a permanent bypass (the verify-lint over-block
 # lesson). Report loudly, exit 0.
 set_test_cmd 'make test'
-out="$(run_hr)"
+out="$(run_hr)"; rc=$?
 grep -q 'UNKNOWN' <<<"$out" || fail "unrecognized runner must report UNKNOWN: $out"
 grep -qi 'not verified' <<<"$out" \
   || fail "UNKNOWN must say it is NOT verified, never imply coverage: $out"
@@ -184,7 +189,7 @@ grep -qi 'not verified' <<<"$out" \
 # appears somewhere.
 grep -qiE '(are|is) covered' <<<"$out" \
   && fail "UNKNOWN must never claim coverage: $out"
-[ "$(rc_hr)" -eq 0 ] || fail "UNKNOWN should report, not block"
+[ "$rc" -eq 0 ] || fail "UNKNOWN should report, not block"
 ok "an unrecognized runner reports UNKNOWN and not-verified, without blocking"
 
 # --- 5. A plan declaring no test files is not a finding --------------------
@@ -205,7 +210,7 @@ created: 2026-07-30
 - `README.md`: reword the intro
 PLAN
 set_test_cmd 'pytest'
-rc="$( cd "$TMP" && PATH="$TMP/stub:$PATH" bash "$HR" reach 071 >/dev/null 2>&1; echo $? )"
+run_hr docs/plans/071-notests.md >/dev/null; rc=$?
 [ "$rc" -eq 0 ] || fail "a plan declaring no test files must not block, got $rc"
 ok "a plan that adds no tests is not a finding"
 
@@ -232,13 +237,132 @@ created: 2026-07-30
 - `tests/test_not_written_yet.py`: will cover the new path
 PLAN
 set_test_cmd 'pytest'
-out="$( cd "$TMP" && PATH="$TMP/stub:$PATH" bash "$HR" reach 072 2>&1 )"
-rc="$( cd "$TMP" && PATH="$TMP/stub:$PATH" bash "$HR" reach 072 >/dev/null 2>&1; echo $? )"
+out="$(run_hr docs/plans/072-future.md)"; rc=$?
 grep -q 'PENDING' <<<"$out" \
   || fail "a declared-but-uncreated test must be PENDING, not UNREACHABLE: $out"
 grep -q 'UNREACHABLE' <<<"$out" \
   && fail "a file that does not exist yet must NOT be reported UNREACHABLE: $out"
 [ "$rc" -eq 0 ] || fail "PENDING must not block (that over-block is what gets a check bypassed), got $rc"
 ok "a declared-but-uncreated test is PENDING and does not block"
+
+# --- 7. Failed collection is UNKNOWN, not a proven exclusion ---------------
+cat > "$TMP/stub/jest" <<'STUBEOF'
+#!/usr/bin/env bash
+[[ " $* " == *' --listTests '* ]] || exit 99
+exit 2
+STUBEOF
+chmod +x "$TMP/stub/jest"
+
+check_unknown() {
+  local label="$1" out rc
+  out="$(run_hr "${2:-docs/plans/070-encrypt.md}")"; rc=$?
+  if [ "$rc" -ne 0 ] || ! grep -q 'UNKNOWN' <<<"$out" ||
+    ! grep -q 'NOT VERIFIED' <<<"$out" || grep -q 'UNREACHABLE' <<<"$out" ||
+    grep -qiE '(are|is) covered' <<<"$out"; then
+    printf '[health-reach-smoke] FAIL: %s must report UNKNOWN, NOT VERIFIED, exit 0 (got %s):\n%s\n' \
+      "$label" "$rc" "$out" >&2
+    return 1
+  fi
+  ok "$label reports UNKNOWN and does not block"
+}
+
+collection_failures=0
+set_test_cmd 'pytest'
+PYTEST_COLLECTION_RC=2 check_unknown 'pytest collection error' || collection_failures=1
+set_test_cmd 'jest'
+check_unknown 'jest collection error' || collection_failures=1
+# An explicit nonexistent executable bypasses PATH, even if pytest is installed.
+set_test_cmd './no-runner/pytest'
+check_unknown 'missing pytest binary' || collection_failures=1
+
+# Pytest exit 5 is a legitimate empty collection, not a collection error.
+set_test_cmd 'pytest'
+out="$(PYTEST_COLLECTION_RC=5 run_hr)"; rc=$?
+grep -q 'UNREACHABLE' <<<"$out" && [ "$rc" -eq "$EXIT_HEALTH_UNREACHABLE" ] \
+  || fail "pytest exit 5 must report UNREACHABLE and block (got $rc): $out"
+ok 'pytest exit 5 is a valid empty collection'
+[ "$collection_failures" -eq 0 ] || fail 'collection failure regressions'
+
+# --- 8. Vitest list must preserve both file and test-name selectors ---------
+cat > "$TMP/docs/plans/vitest.md" <<'PLAN'
+**Files expected to change:**
+- `tests/guard.test.ts`
+PLAN
+touch "$TMP/tests/guard.test.ts" "$TMP/tests/unrelated.test.ts"
+cat > "$TMP/stub/vitest" <<'STUBEOF'
+#!/usr/bin/env bash
+[[ "$#" -eq 5 && "$1" = list && "$3" = -t && "$4" = 'guard name' && "$5" = --json ]] || exit 99
+[ "${VITEST_COLLECTION_RC:-0}" -eq 0 ] || exit "$VITEST_COLLECTION_RC"
+case "$2" in
+  guard|unrelated) f="$2" ;;
+  empty) echo '[]'; exit 0 ;;
+  malformed) echo 'not a list'; exit 0 ;;
+  *) exit 99 ;;
+esac
+root="$PWD"
+if [[ "$OSTYPE" == msys* ]]; then root="$(pwd -W)"; fi
+printf '[{"name":"guard name","file":"%s/tests/%s.test.ts"}]\n' "$root" "$f"
+STUBEOF
+chmod +x "$TMP/stub/vitest"
+
+check_reach() {
+  local plan="$1" path="$2" status="$3" expected="$4" out rc
+  out="$(run_hr "$plan")"; rc=$?
+  grep -qFx "  $status $path" <<<"$out" && [ "$rc" -eq "$expected" ] \
+    || fail "$status expected for $path (exit $expected, got $rc): $out"
+  ok "$status $path (exit $rc)"
+}
+
+vitest_plan=docs/plans/vitest.md
+set_test_cmd 'vitest unrelated -t "guard name"'
+check_reach "$vitest_plan" tests/guard.test.ts UNREACHABLE "$EXIT_HEALTH_UNREACHABLE"
+set_test_cmd 'vitest watch guard -t "guard name"'
+check_reach "$vitest_plan" tests/guard.test.ts REACHABLE 0
+VITEST_COLLECTION_RC=2 check_unknown 'Vitest collection error' "$vitest_plan" || exit 1
+set_test_cmd 'vitest run malformed -t "guard name"'
+check_unknown 'malformed Vitest output' "$vitest_plan" || exit 1
+set_test_cmd 'vitest run empty -t "guard name"'
+check_reach "$vitest_plan" tests/guard.test.ts UNREACHABLE "$EXIT_HEALTH_UNREACHABLE"
+set_test_cmd 'vitest list guard -t "guard name"'
+check_unknown 'Vitest list-only gate command never runs tests' "$vitest_plan" || exit 1
+
+# --- 9. Go attributes names only to an unambiguous test file ----------------
+cat > "$TMP/docs/plans/go.md" <<'PLAN'
+**Files expected to change:**
+- `guard/guard_test.go`
+PLAN
+mkdir -p "$TMP/guard" "$TMP/other"
+touch "$TMP/guard/guard_test.go" "$TMP/other/other_test.go"
+cat > "$TMP/stub/go" <<'STUBEOF'
+#!/usr/bin/env bash
+case "$*" in
+  'env GOFLAGS') exit 0 ;;
+  'list -json ./guard'|'list -json ./other')
+    pkg="${3#./}"; root="$PWD"
+    if [[ "$OSTYPE" == msys* ]]; then root="$(pwd -W)"; fi
+    tests="\"${pkg}_test.go\""
+    if [ "${GO_COLLECTION_AMBIGUOUS:-0}" -eq 1 ]; then tests="$tests,\"second_test.go\""; fi
+    printf '{"ImportPath":"example.org/%s","Dir":"%s/%s","TestGoFiles":[%s]}\n' "$pkg" "$root" "$pkg" "$tests" ;;
+  'test -list . -json ./guard'|'test -list . -json ./other')
+    [ "${GO_COLLECTION_RC:-0}" -eq 0 ] || exit "$GO_COLLECTION_RC"
+    pkg="${5#./}"
+    printf '{"Action":"start","Package":"example.org/%s"}\n' "$pkg"
+    printf '{"Action":"output","Package":"example.org/%s","Output":"TestGuard\\n"}\n' "$pkg"
+    printf '{"Action":"pass","Package":"example.org/%s"}\n' "$pkg" ;;
+  *) exit 99 ;;
+esac
+STUBEOF
+chmod +x "$TMP/stub/go"
+
+go_plan=docs/plans/go.md
+# The unrelated package lists the same test name, but not the declared file.
+set_test_cmd 'go test ./other'
+check_reach "$go_plan" guard/guard_test.go UNREACHABLE "$EXIT_HEALTH_UNREACHABLE"
+set_test_cmd 'go test ./guard'
+check_reach "$go_plan" guard/guard_test.go REACHABLE 0
+GO_COLLECTION_RC=2 check_unknown 'Go collection error' "$go_plan" || exit 1
+GO_COLLECTION_AMBIGUOUS=1 check_unknown 'Go name cannot be mapped to one file' "$go_plan" || exit 1
+set_test_cmd 'go test -run Never ./guard'
+check_unknown 'Go -run cannot be inferred from -list' "$go_plan" || exit 1
 
 echo "[health-reach-smoke] all $PASSED checks passed"
