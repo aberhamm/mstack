@@ -170,4 +170,4 @@ Verification: the new smoke cases fail against the pre-fix `health-reach.sh` ("c
 - `CHANGELOG.md` (modified)
 - `docs/plans/047-health-gate-must-run-the-tests-a-plan-adds.md` (modified)
 
-**Commit:** `PENDING`
+**Commit:** `a648967` - `fix(mstack-run): health-reach reports UNKNOWN on failed collection, adds go and vitest`
