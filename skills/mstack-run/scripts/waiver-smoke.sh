@@ -91,7 +91,7 @@ waive_refuses "a value with whitespace" 001 lint blanket matthew "$E" mdec-1 "tw
 
 msg="$(ws "$R" waive 001 lint blanket matthew "$E" mdec-1 pre-existing no-extractor 2>&1)" \
   || fail "valid blanket waive refused: $msg"
-printf '%s' "$msg" | grep -q 'counts only after it is COMMITTED' || fail "waive did not print the commit-then-claim notice"
+grep -q 'counts only after it is COMMITTED' <<< "$msg" || fail "waive did not print the commit-then-claim notice"
 grep -q '^  - category=lint mode=blanket approver=matthew date=' "$R/$PLAN" || fail "waive did not write the entry"
 ok "waive writes one entry and says it counts only once committed and then claimed"
 cp "$R/$PLAN" "$TMP/plan.orig"
@@ -269,14 +269,14 @@ ok "baseline-delta: reordered findings on new line numbers are not new failures"
 # shellcheck disable=SC2016  # literal shellcheck output
 printf '%s\n\nIn dev.sh line 99:\nls $X\n   ^-- SC2086 (info): q\n' "$WF_SC_BASE" > "$V/out/sc.txt"
 out="$(hc "$V")"
-printf '%s' "$(field "$out" FAILURES)" | grep -q 'waiver-delta-regressed:shell' || fail "duplicated identity not caught: $out"
+grep -q 'waiver-delta-regressed:shell' <<< "$(field "$out" FAILURES)" || fail "duplicated identity not caught: $out"
 [ "$(field "$out" SHELL)" != "WAIVED" ] || fail "a regressed delta must be scored: $out"
 grep -qx 'result=new-failures' "$V/.mstack/waivers/plan-001-shell.delta" || fail "regressed delta evidence"
 ok "baseline-delta: a duplicated identity is a regression (waiver-delta-regressed:shell, scored)"
 
 printf 'segmentation fault\n' > "$V/out/sc.txt"
 out="$(hc "$V")"
-printf '%s' "$(field "$out" FAILURES)" | grep -q 'waiver-noncomparable:shell' || fail "noncomparable not reported: $out"
+grep -q 'waiver-noncomparable:shell' <<< "$(field "$out" FAILURES)" || fail "noncomparable not reported: $out"
 ok "unparseable failing output is waiver-noncomparable, never waived"
 in_repo "$V" git checkout -q -- out/sc.txt
 
@@ -289,7 +289,7 @@ done
 wf_commit "$R" "waive everything blanket"; claim "$R"
 out="$(hc "$R")"
 [ "$(field "$out" VERDICT)" = "FAIL" ] || fail "all-blanket must FAIL: $out"
-printf '%s' "$(field "$out" FAILURES)" | grep -q 'all-categories-waived' || fail "all-categories-waived missing: $out"
+grep -q 'all-categories-waived' <<< "$(field "$out" FAILURES)" || fail "all-categories-waived missing: $out"
 [ "$(field "$out" COMPOSITE)" = "n/a" ] || fail "all-blanket composite: $out"
 ok "every category blanket-waived => FAIL all-categories-waived (nothing measured)"
 
@@ -356,12 +356,11 @@ ok "hook rejects a done commit whose waiver entry first appears in that commit"
 
 # --- 8. audit: completed-under-waiver listing, re-claimed, offenders ---------
 out="$(cd "$H" && bash "$RG" audit 2>/dev/null)" || fail "audit failed on a valid waived plan: $out"
-printf '%s\n' "$out" | grep -qx '  001: Fixture plan — shell:baseline-delta approver=matthew ref=mdec-1' \
-  || fail "audit listing: $out"
-printf '%s\n' "$out" | grep -q 're-claimed' && fail "first-claim waiver marked re-claimed: $out"
+grep -qx '  001: Fixture plan — shell:baseline-delta approver=matthew ref=mdec-1' <<< "$out" || fail "audit listing: $out"
+grep -q 're-claimed' <<< "$out" && fail "first-claim waiver marked re-claimed: $out"
 ok "audit lists every plan completed under a waiver with approver and ref"
 warn="$(cd "$H" && bash "$RG" audit 2>&1 >/dev/null)"
-printf '%s' "$warn" | grep -q "blanket-waived" || fail "blanket completion is not warned: $warn"
+grep -q "blanket-waived" <<< "$warn" || fail "blanket completion is not warned: $warn"
 ok "audit warns (non-failing) on a blanket-waived completion"
 
 RC="$TMP/reclaim"; wf_repo "$RC" "$HOOKS"
@@ -374,8 +373,7 @@ claim "$RC"
 wf_set_status "$RC" "done"
 ( cd "$RC" && git add -A && git commit -q -m "done" ) >/dev/null 2>&1 || fail "hook rejected the re-claimed done commit"
 out="$(cd "$RC" && bash "$RG" audit 2>/dev/null)" || fail "audit: $out"
-printf '%s\n' "$out" | grep -qx '  001: Fixture plan — lint:blanket approver=matthew ref=mdec-2 re-claimed' \
-  || fail "re-claimed suffix missing: $out"
+grep -qx '  001: Fixture plan — lint:blanket approver=matthew ref=mdec-2 re-claimed' <<< "$out" || fail "re-claimed suffix missing: $out"
 ok "audit marks a waiver committed between two claims as re-claimed"
 
 OF="$TMP/offender"; wf_repo "$OF"
@@ -384,7 +382,7 @@ wf_add_line "$OF" "category=lint mode=blanket approver=matthew date=$WF_TODAY ex
 wf_set_status "$OF" "done"; wf_commit "$OF" "done, waiver smuggled in (no hook)"
 rc=0; out="$(cd "$OF" && bash "$RG" audit 2>/dev/null)" || rc=$?
 [ "$rc" -eq "$EXIT_GATE_AUDIT_FOUND" ] || fail "audit exit $rc on a smuggled waiver: $out"
-printf '%s' "$out" | grep -q 'fails rule (e)' || fail "audit offender line: $out"
+grep -q 'fails rule (e)' <<< "$out" || fail "audit offender line: $out"
 ok "audit flags a waiver that first appeared in the done commit (exit $EXIT_GATE_AUDIT_FOUND)"
 
 # --- 9. review fixes (code review 2026-10-27) --------------------------------
@@ -401,7 +399,7 @@ echo main > "$MB/main.txt"; wf_commit "$MB" "unrelated main work"
 in_repo "$MB" git merge -q --no-ff -m "merge feat" feat >/dev/null 2>&1 || fail "merge feat"
 rc=0; out="$(cd "$MB" && bash "$RG" audit 2>/dev/null)" || rc=$?
 [ "$rc" -eq 0 ] || fail "M1: audit flags a waiver legitimately completed on a --no-ff-merged branch (rc $rc): $out"
-printf '%s\n' "$out" | grep -qx '  001: Fixture plan — lint:blanket approver=matthew ref=mdec-3' || fail "M1 audit listing: $out"
+grep -qx '  001: Fixture plan — lint:blanket approver=matthew ref=mdec-3' <<< "$out" || fail "M1 audit listing: $out"
 ok "M1: a waived plan completed on a branch merged --no-ff passes the audit"
 
 MC="$TMP/merge-claim"; wf_repo "$MC" "$HOOKS"
@@ -450,7 +448,7 @@ grep -v -e '^waivers:' -e 'category=lint' "$OD/$PLAN" > "$TMP/od.md"; cat "$TMP/
 wf_commit "$OD" "delete the waivers block"
 rc=0; out="$(cd "$OD" && bash "$RG" audit 2>/dev/null)" || rc=$?
 [ "$rc" -eq "$EXIT_GATE_AUDIT_FOUND" ] || fail "M2: audit exit $rc after the waiver was deleted post-done: $out"
-printf '%s' "$out" | grep -q 'fails rule (e)' || fail "M2 offender line: $out"
+grep -q 'fails rule (e)' <<< "$out" || fail "M2 offender line: $out"
 ok "M2: an invalid waiver deleted after done is still an audit offender (exit $EXIT_GATE_AUDIT_FOUND)"
 
 # N2: the history-based audit selects a plan by a real frontmatter waivers:
@@ -509,14 +507,23 @@ expect_rule "$R" shell g "L2: a baseline whose base-commit is a rev expression"
 
 # L3: a missing jq is a failure, never a passing skip.
 NOJQ="$TMP/nojq"; mkdir -p "$NOJQ"
-IFS=: read -ra _pdirs <<< "$PATH"
-for _d in "${_pdirs[@]}"; do [ -d "$_d" ] && ln -s "$_d"/* "$NOJQ"/ 2>/dev/null; done
-rm -f "$NOJQ/jq"
+# Keep real startup/parser tools, but not jq. Git Bash ln -s can copy every
+# executable and system file on PATH instead of making cheap symbolic links.
+for tool in bash dirname date mktemp rm awk cat grep head sed; do
+  executable="$(command -v "$tool")" || fail "L3: required fixture tool missing: $tool"
+  # shellcheck disable=SC2016  # the wrapper forwards its own arguments
+  printf '#!/bin/bash\nexec %q "$@"\n' "$executable" > "$NOJQ/$tool"
+  chmod +x "$NOJQ/$tool" || fail "L3: cannot make tool wrapper executable: $tool"
+done
 PATH="$NOJQ" command -v jq >/dev/null 2>&1 && fail "L3: could not hide jq"
-rc=0; PATH="$NOJQ" bash "$SCRIPT_DIR/result-gate-smoke.sh" >/dev/null 2>&1 || rc=$?
-[ "$rc" -ne 0 ] || fail "L3: result-gate-smoke exits 0 without jq"
-rc=0; PATH="$NOJQ" bash "$SCRIPT_DIR/waiver-smoke.sh" >/dev/null 2>&1 || rc=$?
-[ "$rc" -ne 0 ] || fail "L3: waiver-smoke exits 0 without jq"
-ok "L3: result-gate-smoke and waiver-smoke fail (nonzero) when jq is missing"
+for suite in health-reach premise-lint rule-toggle fixture-lint amendment-repass health-score result-gate waiver; do
+  log="$TMP/${suite}-nojq.log"
+  rc=0
+  PATH="$NOJQ" bash "$SCRIPT_DIR/${suite}-smoke.sh" >"$log" 2>&1 || rc=$?
+  [ "$rc" -ne 0 ] || fail "L3: ${suite}-smoke exits 0 without jq"
+  grep -Fq "[${suite}-smoke] FAIL: jq not found" "$log" \
+    || fail "L3: ${suite}-smoke failed before its missing-jq guard: $(cat "$log")"
+done
+ok "L3: all eight jq-dependent suites fail (nonzero) when jq is missing"
 
 echo "[waiver-smoke] all $PASSED checks passed"

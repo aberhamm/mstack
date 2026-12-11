@@ -253,30 +253,17 @@ shellcheck skills/mstack-run/scripts/*.sh bin/mstack-update-check setup
 bash bin/mstack-update-check-smoke.sh
 ```
 
-The smoke suites. Run **all** of them after touching anything under `scripts/`;
-each is self-contained, deterministic, and takes seconds:
+The smoke suites require `jq`. Run their single canonical registry after
+touching anything under `scripts/`:
 
 ```bash
-bash skills/mstack-run/scripts/script-mode-smoke.sh    # shipped scripts are 100755
-bash skills/mstack-run/scripts/review-gate-smoke.sh
-bash skills/mstack-run/scripts/verify-lint-smoke.sh    # incl. the injection cases
-bash skills/mstack-run/scripts/health-reach-smoke.sh   # gate-covers-declared-tests invariant
-bash skills/mstack-run/scripts/health-score-smoke.sh   # every detected category reaches the composite
-bash skills/mstack-run/scripts/wrapup-scan-smoke.sh
-bash skills/mstack-run/scripts/plan-ref-smoke.sh
-bash skills/mstack-run/scripts/hook-chain-smoke.sh
-bash skills/mstack-run/scripts/pick-next-smoke.sh     # picker exit-code contract, dep parsing, ordering
-bash skills/mstack-run/scripts/premise-lint-smoke.sh  # the four citation classes + the plans-dir exclusion
-bash skills/mstack-run/scripts/rule-toggle-smoke.sh   # rules.<key> fails OPEN; only an exact false disables
-bash skills/mstack-run/scripts/fixture-lint-smoke.sh  # pane-dependent plans block without a real capture
-bash skills/mstack-run/scripts/brief-content-smoke.sh # the shipped briefs still carry Rule 4's directives
-bash skills/mstack-run/scripts/amendment-repass-smoke.sh # a P2 amendment cannot reach ready un-re-checked
-bash skills/mstack-run/scripts/wrapup-ending-smoke.sh # wrap-up executes findings + the unconditional close-or-handoff ending
-bash skills/mstack-run/scripts/handoff-spawn-smoke.sh # spawn carries the orchestrator role; cctrl failures surface; restore
-bash skills/mstack-run/scripts/install-paths-smoke.sh # installed assets, adapters, and hooks
-bash skills/mstack-run/scripts/result-gate-smoke.sh   # Step 7a health-result parse, incl. PASS-WAIVED
-bash skills/mstack-run/scripts/waiver-smoke.sh        # waiver history rule (a)-(g), delta, hook, audit
+bash skills/mstack-run/scripts/repo-smoke.sh
 ```
+
+The pre-commit hook calls this runner natively on Unix. Under Git Bash it
+runs in WSL on a temporary WSL-native snapshot of the working tree, where `jq`
+(and `ruby` for metadata changes) must be installed. `MSTACK_SKIP_SMOKE=1` is
+the deliberate bypass.
 
 Other useful checks:
 

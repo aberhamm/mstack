@@ -19,6 +19,10 @@
 
 set -euo pipefail
 
+# Exercise the fixture HOME lookup and the no-install fallback, not the
+# enclosing smoke runner's explicit skill directory.
+unset MSTACK_SKILL_DIR
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 HOOKS_SRC="$(cd "$SCRIPT_DIR/../hooks" && pwd)"
 

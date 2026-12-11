@@ -53,6 +53,9 @@ PASSED=0
 fail() { echo "[fixture-lint-smoke] FAIL: $*" >&2; exit 1; }
 ok()   { PASSED=$((PASSED + 1)); echo "[fixture-lint-smoke] ok: $*"; }
 
+command -v jq >/dev/null 2>&1 \
+  || fail "jq not found. NOTHING WAS VERIFIED."
+
 [ -f "$FL" ] || fail "fixture-lint.sh does not exist yet — implement it (this is the expected pre-implementation failure)"
 
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/fixture-lint-smoke-XXXXXX")"
@@ -343,7 +346,7 @@ verdict_token() {
 
 # --- 1. A plan with no pane vocabulary is NOT-APPLICABLE, exit 0 ------------
 out="$(run_fl 010)"; rc="$(rc_fl 010)"
-printf '%s' "$out" | grep -q 'rule tui_fixture: enabled' \
+grep -q 'rule tui_fixture: enabled' <<<"$out" \
   || fail "an enabled run must print its mode line: $out"
 [ "$(verdict_token "$out")" = "NOT-APPLICABLE" ] \
   || fail "a plan with no pane vocabulary must be NOT-APPLICABLE, got '$(verdict_token "$out")': $out"
@@ -353,7 +356,7 @@ ok "a plan with no pane vocabulary is NOT-APPLICABLE, exit 0, mode line printed"
 # --- 1b. NOT-APPLICABLE still emits its verdict line ------------------------
 # The output contract is unconditional. A silent run is indistinguishable from a
 # lint that never executed — plan 045's failure mode, exactly.
-printf '%s' "$out" | grep -qE '^NOT-APPLICABLE' \
+grep -qE '^NOT-APPLICABLE' <<<"$out" \
   || fail "the common case must still print one verdict line, not run silently: $out"
 ok "the common case prints its verdict line rather than running silently"
 
@@ -363,9 +366,9 @@ out="$(run_fl 011)"; rc="$(rc_fl 011)"
   || fail "a pane-scraping plan declaring no fixture must be FIXTURE-MISSING: $out"
 [ "$rc" -eq "$EXIT_TUI_FIXTURE_MISSING" ] \
   || fail "expected exit $EXIT_TUI_FIXTURE_MISSING for FIXTURE-MISSING, got $rc"
-printf '%s' "$out" | grep -q 'picker' \
+grep -q 'picker' <<<"$out" \
   || fail "the finding must NAME the matched keyword so a false positive is dismissible: $out"
-printf '%s' "$out" | grep -q 'When the picker is on screen' \
+grep -q 'When the picker is on screen' <<<"$out" \
   || fail "the finding must QUOTE the matching line: $out"
 ok "a pane-scraping plan with no fixture is FIXTURE-MISSING (exit $rc), names the keyword and quotes the line"
 
@@ -380,9 +383,9 @@ out="$(run_fl 012)"; rc="$(rc_fl 012)"
   || fail "a declared-but-absent capture must be FIXTURE-MISSING, not deferred: $out"
 [ "$rc" -eq "$EXIT_TUI_FIXTURE_MISSING" ] \
   || fail "a declared-but-absent capture must block with exit $EXIT_TUI_FIXTURE_MISSING, got $rc"
-printf '%s' "$out" | grep -q 'declared but absent' \
+grep -q 'declared but absent' <<<"$out" \
   || fail "the absent-capture finding needs its own message: $out"
-printf '%s' "$out" | grep -q 'tests/fixtures/pane-approval.txt' \
+grep -q 'tests/fixtures/pane-approval.txt' <<<"$out" \
   || fail "the absent-capture finding must name the path: $out"
 ok "a declared-but-absent capture is FIXTURE-MISSING with its own message (exit $rc)"
 
@@ -399,7 +402,7 @@ out="$(run_fl 014)"; rc="$(rc_fl 014)"
   || fail "a capture with no provenance sidecar must be FIXTURE-UNDATED: $out"
 [ "$rc" -eq 0 ] \
   || fail "missing provenance is REPORTED, never blocking — a strict parse earns a bypass, got $rc"
-printf '%s' "$out" | grep -q 'pane-modal.txt.meta' \
+grep -q 'pane-modal.txt.meta' <<<"$out" \
   || fail "the undated finding must name the sidecar path the author should write: $out"
 ok "a capture with no .meta sidecar is FIXTURE-UNDATED and does not block"
 
@@ -422,9 +425,9 @@ ok "an incomplete or malformed sidecar is UNDATED; completing it flips to FIXTUR
 out="$(run_fl 015)"; rc="$(rc_fl 015)"
 [ "$(verdict_token "$out")" = "NOT-APPLICABLE" ] \
   || fail "a plan declaring 'tui-fixture: n/a  # <reason>' must be NOT-APPLICABLE: $out"
-printf '%s' "$out" | grep -q 'declared' \
+grep -q 'declared' <<<"$out" \
   || fail "the exemption verdict must say it came from a declaration: $out"
-printf '%s' "$out" | grep -q 'scrapes no pane' \
+grep -q 'scrapes no pane' <<<"$out" \
   || fail "the exemption verdict must surface the stated reason for review: $out"
 [ "$rc" -eq 0 ] || fail "expected exit 0 for a declared exemption, got $rc"
 ok "'tui-fixture: n/a  # <reason>' is honored, prints the reason, exits 0"
@@ -474,7 +477,7 @@ ok "the same plan plus one strong keyword blocks — the weak tier is live, not 
 # 7c. Once the strong gate opens, a WEAK keyword may be the quoted line. On a
 # genuine pane plan "when the picker is on screen" is the sentence worth
 # quoting, not an incidental tmux mention three sections later.
-printf '%s' "$out" | grep -q 'picker' \
+grep -q 'picker' <<<"$out" \
   || fail "with the gate open, the weak keyword must still be eligible to name/quote the finding: $out"
 ok "with the strong gate open, weak keywords are eligible as the quoted finding"
 
@@ -483,9 +486,9 @@ ok "with the strong gate open, weak keywords are eligible as the quoted finding"
 # be caught rather than hidden behind an already-clean plan.
 printf '{"rules":{"tui_fixture":false}}\n' > "$TMP/.mstack/config.json"
 out="$(run_fl 011)"; rc="$(rc_fl 011)"
-printf '%s' "$out" | grep -q 'rule tui_fixture: disabled (config)' \
+grep -q 'rule tui_fixture: disabled (config)' <<<"$out" \
   || fail "a disabled run must print the disabled mode line: $out"
-printf '%s' "$out" | grep -q 'FIXTURE-MISSING' \
+grep -q 'FIXTURE-MISSING' <<<"$out" \
   && fail "a disabled rule must emit no findings: $out"
 [ "$rc" -eq 0 ] || fail "a disabled rule must exit 0 even on an otherwise-blocking plan, got $rc"
 ok "rules.tui_fixture=false prints the disabled line, emits no findings, exits 0"

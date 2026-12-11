@@ -78,15 +78,15 @@ _chain_prior_prepush() {
   root="$(git rev-parse --show-toplevel 2>/dev/null)" || return 0
   prior="$(git config --get mstack.priorHooksPath 2>/dev/null || true)"
   if [ -n "$prior" ]; then
-    case "$prior" in /*) abs="$prior" ;; *) abs="$root/$prior" ;; esac
+    case "$prior" in /*|[A-Za-z]:[\\/]*|\\\\*) abs="$prior" ;; *) abs="$root/$prior" ;; esac
   else
     git_dir="$(git rev-parse --git-dir 2>/dev/null)" || return 0
-    case "$git_dir" in /*) abs="$git_dir/hooks" ;; *) abs="$root/$git_dir/hooks" ;; esac
+    case "$git_dir" in /*|[A-Za-z]:[\\/]*|\\\\*) abs="$git_dir/hooks" ;; *) abs="$root/$git_dir/hooks" ;; esac
   fi
   cur="$(git config --get core.hooksPath 2>/dev/null || true)"
   if [ -n "$cur" ]; then
-    case "$cur" in /*) : ;; *) cur="$root/$cur" ;; esac
-    [ "$abs" != "$cur" ] || return 0
+    case "$cur" in /*|[A-Za-z]:[\\/]*|\\\\*) : ;; *) cur="$root/$cur" ;; esac
+    [ ! "$abs" -ef "$cur" ] || return 0
   fi
   hook="$abs/pre-push"
   [ -x "$hook" ] || return 0

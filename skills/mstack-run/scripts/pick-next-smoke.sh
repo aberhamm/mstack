@@ -30,7 +30,7 @@
 #
 # Usage: bash skills/mstack-run/scripts/pick-next-smoke.sh
 
-set -uo pipefail
+set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PN="$SCRIPT_DIR/pick-next.sh"
@@ -60,25 +60,25 @@ MSTACK_ROOT="$(git -C "$SCRIPT_DIR" rev-parse --show-toplevel 2>/dev/null || tru
 
 # --- Harness ----------------------------------------------------------------
 
-# new_repo: a fresh git repo with an empty docs/plans/. Echoes the resolved
-# (symlink-free) path, so stdout comparisons match what pick-next.sh derives
-# from `git rev-parse --show-toplevel` (/var -> /private/var on macOS).
+# new_repo: a fresh git repo with an empty docs/plans/. Echoes Git's root in
+# Bash's physical path form, matching the shared repo_root resolver even when
+# Windows Git and Bash spell the temporary directory differently.
 new_repo() {
   local t
   # Under SUITE_TMP (not itself a repo), so the fixture is its own toplevel.
   t="$(mktemp -d "$SUITE_TMP/repo-XXXXXX")" || fail "mktemp failed"
-  t="$(cd "$t" && pwd -P)"
   mkdir -p "$t/docs/plans"
   ( cd "$t" && git init -q && git config user.email s@e.com && git config user.name s ) \
     || fail "git init failed in $t"
   # Fixture guard: if this ever resolves to the mstack checkout, abort before
   # writing anything.
   local top
-  top="$(git -C "$t" rev-parse --show-toplevel 2>/dev/null || true)"
-  [ "$top" = "$t" ] || fail "fixture repo toplevel is '$top', expected '$t'"
-  [ -n "$MSTACK_ROOT" ] && [ "$top" = "$MSTACK_ROOT" ] \
+  top="$(git -C "$t" rev-parse --show-toplevel 2>/dev/null)" || fail "fixture root is unreadable"
+  top="$(cd "$top" && pwd -P)" || fail "fixture root cannot be canonicalized"
+  [ "$top" -ef "$t" ] || fail "fixture repo toplevel is '$top', expected '$t'"
+  [ -n "$MSTACK_ROOT" ] && [ "$top" -ef "$MSTACK_ROOT" ] \
     && fail "REFUSING to run: fixture resolved to the mstack checkout ($top)"
-  printf '%s\n' "$t"
+  printf '%s\n' "$top"
 }
 
 # plan <repo> <filename>  — body on stdin.
@@ -155,7 +155,7 @@ needs-review: none
 P
 run_pick "$R" 999
 [ "$RC" -eq "$EXIT_SCOPED_NOT_FOUND" ] || fail "a scoped id with no file must exit EXIT_SCOPED_NOT_FOUND ($EXIT_SCOPED_NOT_FOUND), got $RC"
-printf '%s' "$ERR" | grep -q '999' || fail "the diagnostic must name the missing id: $ERR"
+grep -q '999' <<< "$ERR" || fail "the diagnostic must name the missing id: $ERR"
 ok "a scoped id that matches no plan exits EXIT_SCOPED_NOT_FOUND ($EXIT_SCOPED_NOT_FOUND) and names it"
 
 # --- 4. exit 12 (scoped): blocked by an out-of-scope dep --------------------
@@ -182,7 +182,7 @@ needs-review: none
 P
 run_pick "$R" 061
 [ "$RC" -eq "$EXIT_ALL_BLOCKED" ] || fail "an out-of-scope dep must exit EXIT_ALL_BLOCKED ($EXIT_ALL_BLOCKED), got $RC"
-printf '%s' "$ERR" | grep -q '60' || fail "the diagnostic must name the blocking dep: $ERR"
+grep -q '60' <<< "$ERR" || fail "the diagnostic must name the blocking dep: $ERR"
 [ -z "$OUT" ] || fail "exit $EXIT_ALL_BLOCKED must print no path, got '$OUT'"
 ok "a scoped plan blocked by an out-of-scope dep exits EXIT_ALL_BLOCKED ($EXIT_ALL_BLOCKED)"
 
@@ -238,8 +238,8 @@ needs-review: none
 P
 run_pick "$R"
 [ "$RC" -eq "$EXIT_CYCLE" ] || fail "a 2-node cycle must exit EXIT_CYCLE ($EXIT_CYCLE), got $RC (stderr: $ERR)"
-printf '%s' "$ERR" | grep -qi 'cycle' || fail "the diagnostic must say it found a cycle: $ERR"
-printf '%s' "$ERR" | grep -q '20' || fail "the diagnostic must name the nodes on the cycle: $ERR"
+grep -qi 'cycle' <<< "$ERR" || fail "the diagnostic must say it found a cycle: $ERR"
+grep -q '20' <<< "$ERR" || fail "the diagnostic must name the nodes on the cycle: $ERR"
 ok "a 2-node dependency cycle exits EXIT_CYCLE ($EXIT_CYCLE) and names the nodes"
 
 # --- 7. exit 14: duplicate (goal, id) --------------------------------------
@@ -266,8 +266,8 @@ needs-review: none
 P
 run_pick "$R"
 [ "$RC" -eq "$EXIT_DUPLICATE_IDS" ] || fail "a duplicate (goal,id) must exit EXIT_DUPLICATE_IDS ($EXIT_DUPLICATE_IDS), got $RC"
-printf '%s' "$ERR" | grep -q '030-a.md' || fail "the diagnostic must name both colliding files: $ERR"
-printf '%s' "$ERR" | grep -q '030-b.md' || fail "the diagnostic must name both colliding files: $ERR"
+grep -q '030-a.md' <<< "$ERR" || fail "the diagnostic must name both colliding files: $ERR"
+grep -q '030-b.md' <<< "$ERR" || fail "the diagnostic must name both colliding files: $ERR"
 ok "two plans sharing a (goal,id) exit EXIT_DUPLICATE_IDS ($EXIT_DUPLICATE_IDS) and name both files"
 
 # Positive control: identity is (goal, id), so the same id under DIFFERENT
@@ -312,7 +312,7 @@ needs-review: none
 P
 run_pick "$R" --goal nosuchgoal
 [ "$RC" -eq "$EXIT_GOAL_NOT_FOUND" ] || fail "an undeclared goal must exit EXIT_GOAL_NOT_FOUND ($EXIT_GOAL_NOT_FOUND), got $RC"
-printf '%s' "$ERR" | grep -q 'nosuchgoal' || fail "the diagnostic must name the goal: $ERR"
+grep -q 'nosuchgoal' <<< "$ERR" || fail "the diagnostic must name the goal: $ERR"
 ok "--goal with a slug no plan declares exits EXIT_GOAL_NOT_FOUND ($EXIT_GOAL_NOT_FOUND)"
 
 # --- 9. blocked-by parsing: bare, zero-padded, and cross-goal --------------
@@ -382,13 +382,10 @@ needs-review: none
 P
 run_pick "$R" 082
 [ "$RC" -eq "$EXIT_ALL_BLOCKED" ] || fail "an unmet cross-goal dep must block, got $RC (stderr: $ERR)"
-printf '%s' "$ERR" | grep -q 'auth|999' || fail "the diagnostic must name the unmet cross-goal dep: $ERR"
+grep -q 'auth|999' <<< "$ERR" || fail "the diagnostic must name the unmet cross-goal dep: $ERR"
 ok "an unmet cross-goal dep (auth:999) leaves the plan blocked (EXIT_ALL_BLOCKED)"
 
-# --- 10. CHARACTERIZATION: a quoted dep token is silently unresolvable ------
-# `blocked-by: ["001"]` — the quotes are never stripped, so the token becomes
-# the literal `"001`, matches no done plan, and the plan is withheld forever
-# with no diagnostic. Plan 055 makes this a loud die.
+# --- 10. Quoted dependency tokens fail loudly -------------------------------
 R="$(new_repo)"
 plan "$R" 001-done.md <<'P'
 ---
@@ -409,13 +406,11 @@ needs-review: none
 ---
 P
 run_pick "$R"
-[ "$RC" -eq "$EXIT_ALL_DONE" ] \
-  || fail "CHARACTERIZATION drift: a quoted dep token now exits $RC. If plan 055 landed, flip this case to expect a loud die naming 005-quoted.md."
-printf '%s' "$ERR" | grep -q '005-quoted.md' \
-  && fail "CHARACTERIZATION drift: the diagnostic now names the offending plan — plan 055 landed, flip this case"
-ok "CHARACTERIZATION: blocked-by [\"001\"] withholds the plan and reports it as 'all plans done' (plan 055 must make this a loud die naming the plan)"
+[ "$RC" -ne 0 ] || fail "a quoted dependency token must fail loudly"
+grep -q '005-quoted.md' <<< "$ERR" || fail "the diagnostic must name the offending plan: $ERR"
+ok "blocked-by with a quoted token fails loudly and names the plan"
 
-# --- 11. CHARACTERIZATION: a garbage dep token is silently unresolvable -----
+# --- 11. Garbage dependency tokens fail loudly ------------------------------
 R="$(new_repo)"
 plan "$R" 010-garbage.md <<'P'
 ---
@@ -427,21 +422,12 @@ needs-review: none
 ---
 P
 run_pick "$R"
-[ "$RC" -eq "$EXIT_ALL_DONE" ] \
-  || fail "CHARACTERIZATION drift: a garbage dep token now exits $RC — flip this case if plan 055 landed"
-ok "CHARACTERIZATION: an unparseable dep token silently withholds the plan (plan 055 must make this a loud die)"
+[ "$RC" -ne 0 ] || fail "an unparseable dependency token must fail loudly"
+grep -q '010-garbage.md' <<< "$ERR" || fail "the diagnostic must name the offending plan: $ERR"
+ok "an unparseable dependency token fails loudly"
 
-# --- 12. CHARACTERIZATION (SECURITY): blocked-by is passed through eval -----
-# pick-next.sh builds its dependency table with `eval "DEPS_...=\"$_deps\""`.
-# A `$(...)` token in a plan's blocked-by is therefore EXECUTED. The payload
-# below writes a marker file into the fixture repo's working directory; today
-# that file appears. This is the plan-055 finding, pinned as a live repro.
-#
-# When 055 removes the eval, this case flips to the assertion plan 057's design
-# specifies: nonzero exit AND no side-effect file.
+# --- 12. Dependency tokens are data, never shell ----------------------------
 R="$(new_repo)"
-# Unquoted heredoc: the payload is deliberately a shell substitution. It has no
-# spaces, because parse_blocked_qualified word-splits the dep list.
 cat > "$R/docs/plans/011-inject.md" <<PINJ
 ---
 id: 011
@@ -453,10 +439,9 @@ needs-review: none
 PINJ
 [ -e "$R/PWNED" ] && fail "fixture is dirty: PWNED existed before the run"
 run_pick "$R"
-if [ ! -e "$R/PWNED" ]; then
-  fail "CHARACTERIZATION drift: the blocked-by eval no longer executes its payload (exit was $RC). If plan 055 landed, flip this case to assert a nonzero exit AND the ABSENCE of \$R/PWNED."
-fi
-ok "CHARACTERIZATION (security): a \$(...) token in blocked-by is executed by pick-next.sh's eval (plan 055 must eliminate this side effect)"
+[ "$RC" -ne 0 ] || fail "an injection-shaped dependency token must fail"
+[ ! -e "$R/PWNED" ] || fail "blocked-by executed a shell payload"
+ok "blocked-by rejects injection-shaped data without side effects"
 
 # --- 13. Priority: lower priority: beats lower id: -------------------------
 R="$(new_repo)"
@@ -510,11 +495,7 @@ run_pick "$R"
 [ "$OUT" = "$R/docs/plans/100-a.md" ] || fail "absent priority must default to id (lower id wins), got '$OUT'"
 ok "an absent priority: defaults to id:, so the lower id wins"
 
-# --- 14. CHARACTERIZATION: a non-numeric priority mis-orders, does not die --
-# `priority: high` makes `$((10#high))` blow up mid-comparison. errexit is
-# suppressed inside the `if` condition, so the picker prints raw bash
-# arithmetic noise, silently loses the comparison, and returns the WRONG plan
-# with exit 0. Plan 055 turns this into a loud die naming the plan.
+# --- 14. Non-numeric priorities fail loudly ---------------------------------
 R="$(new_repo)"
 plan "$R" 011-badpri.md <<'P'
 ---
@@ -529,7 +510,7 @@ P
 plan "$R" 012-goodpri.md <<'P'
 ---
 id: 012
-title: should have won on priority 5
+title: numeric priority
 status: pending
 blocked-by: []
 priority: 5
@@ -537,13 +518,9 @@ needs-review: none
 ---
 P
 run_pick "$R"
-[ "$RC" -eq "$EXIT_PLAN_FOUND" ] \
-  || fail "CHARACTERIZATION drift: a non-numeric priority now exits $RC. If plan 055 landed, flip this case to expect a loud die naming 011-badpri.md."
-[ "$OUT" = "$R/docs/plans/011-badpri.md" ] \
-  || fail "CHARACTERIZATION drift: the mis-ordered pick changed (got '$OUT') — re-derive this case against the new behavior"
-printf '%s' "$ERR" | grep -q '011-badpri.md' \
-  && fail "CHARACTERIZATION drift: the diagnostic now names the offending plan — plan 055 landed, flip this case"
-ok "CHARACTERIZATION: priority: high mis-orders the pick and exits 0 without naming the plan (plan 055 must make this a loud die)"
+[ "$RC" -ne 0 ] || fail "a non-numeric priority must fail loudly"
+grep -q '011-badpri.md' <<< "$ERR" || fail "the diagnostic must name the offending plan: $ERR"
+ok "a non-numeric priority fails loudly and names the plan"
 
 # --- 15. Filters: needs-review gates a plan out ----------------------------
 R="$(new_repo)"

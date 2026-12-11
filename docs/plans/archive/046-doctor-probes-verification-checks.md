@@ -1,9 +1,11 @@
 ---
 id: 046
 title: plan-doctor probes verification checks instead of just counting them
-status: pending
+status: done
+completed: 2026-12-10
+reviewed: false
 blocked-by: []
-priority:
+priority: 20
 goal:
 allows-migrations: false
 needs-review: none
@@ -174,8 +176,21 @@ Checks:
 - [cmd] `test -f skills/mstack-run/scripts/verify-lint.sh`
 - [cmd] `test -x skills/mstack-run/scripts/verify-lint.sh`
 - [assert] `grep -c "UNPROBED is NOT a pass" skills/mstack-run/scripts/verify-lint.sh`
-- [cmd] `grep -q "verify-lint-smoke" skills/mstack-run/hooks/pre-commit`
+- [cmd] `grep -q "repo-smoke" skills/mstack-run/hooks/pre-commit`
+- [cmd] `grep -q "verify-lint-smoke" skills/mstack-run/scripts/repo-smoke.sh`
 - [cmd] `grep -q "Step 3.7" skills/mstack-plan-doctor/SKILL.md`
 - [cmd] `grep -q "pytest-prefixed" skills/mstack-run/scripts/verify-lint-smoke.sh`
 - [cmd] `grep -q "committed-plan SUSPECT" skills/mstack-run/scripts/verify-lint-smoke.sh`
 - [manual] confirm BROKEN reads as blocking and UNPROBED as not-a-pass in the doctor report
+
+## Implementation Notes
+
+Checks that run pytest now go through the same `_safe_to_probe` screen as every other check before the zero-collection probe runs, so a body such as `pytest x; <command>` comes back UNPROBED and is never run. The flag lookup behind SUSPECT now excludes active and archived plan files, so a committed plan no longer counts as evidence that its own flag exists. PENDING behaviour is unchanged. The new smoke cases fail on the pre-fix `verify-lint.sh` (the `pytest-prefixed` rejection case fails, exit 1) and pass after the fix (21/21). Verification check #5 was retargeted to two wiring checks because plan 101 moved the suite registry from the hook into `repo-smoke.sh`.
+
+**Files changed:**
+
+- `skills/mstack-run/scripts/verify-lint.sh` (modified)
+- `skills/mstack-run/scripts/verify-lint-smoke.sh` (modified)
+- `docs/plans/046-doctor-probes-verification-checks.md` (modified)
+
+**Commit:** `4e8fdca` — `fix(mstack-run): screen pytest checks and ignore plan files in flag lookup`

@@ -3,7 +3,8 @@ set -euo pipefail
 
 SOURCE_ROOT="$(cd "$(dirname "$0")/../../.." && pwd -P)"
 FIXTURE="$(mktemp -d "${TMPDIR:-/tmp}/mstack-install-paths-XXXXXX")"
-trap 'rm -rf "$FIXTURE"' EXIT
+# Unlink the filesystem link without recursion before deleting fixture copies.
+trap 'if [ -L "$FIXTURE/linked/mstack-run" ]; then rm -f "$FIXTURE/linked/mstack-run" || exit $?; fi; rm -rf "$FIXTURE"' EXIT
 export HOME="$FIXTURE/home"
 mkdir -p "$HOME"
 unset MSTACK_SKILL_DIR
@@ -36,12 +37,34 @@ for scope in .github .agents .claude .copilot .cursor .gemini; do
 done
 
 mkdir -p "$FIXTURE/linked"
-ln -s "$SOURCE_ROOT/skills/mstack-run" "$FIXTURE/linked/mstack-run"
+# Git Bash may implement ln -s as a copy. A junction is a real directory link
+# without the Windows privilege required by a native symbolic link.
+case "$(uname -s)" in
+  MINGW*|MSYS*)
+    MSYS2_ARG_CONV_EXCL='*' cmd.exe /c mklink /J \
+      "$(cygpath -w "$FIXTURE/linked/mstack-run")" \
+      "$(cygpath -w "$SOURCE_ROOT/skills/mstack-run")" > /dev/null || {
+        printf '[install-paths] creating Windows directory link failed\n' >&2
+        exit 1
+      } ;;
+  *) ln -s "$SOURCE_ROOT/skills/mstack-run" "$FIXTURE/linked/mstack-run" ;;
+esac
+[ -L "$FIXTURE/linked/mstack-run" ] || {
+  printf '[install-paths] linked layout is not a filesystem link: %s\n' "$FIXTURE/linked/mstack-run" >&2
+  exit 1
+}
 bash -eu -c '
   FIXTURE="$1"
   SOURCE_ROOT="$2"
   source "$1/linked/mstack-run/scripts/install-paths.sh"
-  [ "$(mstack_checkout)" = "$SOURCE_ROOT" ]
+  checkout="$(mstack_checkout)" || {
+    printf "[install-paths] linked layout cannot resolve source checkout: %s\n" "$FIXTURE/linked/mstack-run" >&2
+    exit 1
+  }
+  [ "$checkout" = "$SOURCE_ROOT" ] || {
+    printf "[install-paths] linked checkout mismatch: expected %s, got %s\n" "$SOURCE_ROOT" "$checkout" >&2
+    exit 1
+  }
   [ -r "$(skill_dir mstack-shared)/cognitive-frames.md" ]
   MSTACK_SKILL_DIR="$FIXTURE/.github/skills"
   [ "$(skill_dir mstack-run)" = "$(cd "$MSTACK_SKILL_DIR/mstack-run" && pwd -P)" ]
@@ -140,7 +163,12 @@ for scope in .github .agents .claude .copilot .cursor .gemini; do
   (
     cd "$project"
     bash "$base/mstack-run/scripts/init.sh" bootstrap >/dev/null
-    [ "$(git config --get mstack.skillDir)" = "$(cd "$base" && pwd -P)" ]
+    configured="$(git config --get mstack.skillDir)"
+    # Native Git converts /tmp config arguments to drive paths; compare identity.
+    [ "$(cd "$configured" && pwd -P)" = "$(cd "$base" && pwd -P)" ] || {
+      printf '[install-paths] hook skill directory mismatch for %s: expected %s, got %s\n' "$scope" "$base" "$configured" >&2
+      exit 1
+    }
     printf '#!/usr/bin/env bash\nexit 43\n' > "$base/mstack-run/scripts/review-gate.sh"
     for hook in pre-commit pre-push; do
       result=0

@@ -18,6 +18,10 @@ wf_plus_days() {
   fi
 }
 
+# Fixture waivers use today's UTC date. Inherited commit-date overrides can
+# make their history older and incorrectly trigger the future-date guard.
+unset GIT_AUTHOR_DATE GIT_COMMITTER_DATE
+
 WF_TODAY="$(date -u +%Y-%m-%d)"
 WF_EXPIRES="$(wf_plus_days "$WF_TODAY" 10)"
 

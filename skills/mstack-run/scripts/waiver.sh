@@ -188,7 +188,7 @@ _waivers_block() {
 }
 
 _has_payload() {  # <content-file> <payload>
-  waiver_payloads "$1" | grep -Fxq -- "$2"
+  grep -Fxq -- "$2" < <(waiver_payloads "$1")
 }
 
 # --- Structural validation -------------------------------------------------
@@ -261,7 +261,7 @@ _parse_payload() {
 
 _approver_token_ok() {
   local t="$1"
-  printf '%s' "$t" | grep -Eq '^[a-z][a-z0-9._-]*$' || return 1
+  grep -Eq '^[a-z][a-z0-9._-]*$' <<<"$t" || return 1
   [ "$t" != "agent" ] || return 1
   case "$t" in mstack-*) return 1 ;; esac
   return 0
@@ -272,7 +272,7 @@ _approver_listed() {
   local t="$1" f="$2"
   _approver_token_ok "$t" || return 1
   [ -s "$f" ] || return 1
-  sed -e 's/#.*$//' -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' "$f" | grep -Fxq -- "$t"
+  grep -Fxq -- "$t" < <(sed -e 's/#.*$//' -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' "$f")
 }
 
 # _entry_for <content-file> <category>: print the single payload for the
@@ -583,7 +583,7 @@ _check_entry() {
     base="$(_baseline_header "$bfile" base-commit)"
     # A full object name only: a rev expression (HEAD~2, a branch) would be
     # resolved against whatever checkout evaluates it, not recorded provenance.
-    if ! printf '%s' "$base" | grep -Eqx '[0-9a-f]{40}|[0-9a-f]{64}' \
+    if ! grep -Eqx '[0-9a-f]{40}|[0-9a-f]{64}' <<<"$base" \
        || ! _git cat-file -e "$base^{commit}" 2>/dev/null; then
       FAIL_RULE="g"; FAIL_MSG="baseline base-commit '${base:-none}' is not a full commit sha in this repository"; return 1
     fi
@@ -865,7 +865,7 @@ _waiver_touched_basenames() {
   # Oldest rename first, so a chain a -> b -> c carries a's waiver to c.
   while IFS="$(printf '\t')" read -r _ old new; do
     [ -n "$new" ] || continue
-    if printf '%s\n' "$touched" | grep -Fxq -- "${old##*/}"; then
+    if grep -Fxq -- "${old##*/}" <<<"$touched"; then
       touched="$(printf '%s\n%s\n' "$touched" "${new##*/}")"
     fi
   done < <(printf '%s\n' "$renames" | sed '1!G;h;$!d')
@@ -886,7 +886,7 @@ cmd_audit() {
     status="$(fm_get "$f" status 2>/dev/null || true)"
     [ "$status" = "done" ] || continue
     if [ -z "$(waiver_payloads "$f")" ] && [ "$hist_ok" -eq 1 ] \
-       && ! printf '%s\n' "$touched" | grep -Fxq -- "${f##*/}"; then
+       && ! grep -Fxq -- "${f##*/}" <<<"$touched"; then
       continue
     fi
     rel="${f#"$ROOT"/}"

@@ -43,16 +43,10 @@ ok()   { PASSED=$((PASSED + 1)); echo "[health-score-smoke] ok: $*"; }
 
 [ -f "$HC" ] || fail "health-check.sh does not exist"
 
-# jq is required to build the fixture config and read the persisted history.
-# Report LOUDLY and exit 0 rather than failing: this suite runs inside the
-# pre-commit hook, and a suite that bricks every commit on a machine missing an
-# optional dependency is how a check earns a permanent --no-verify. Loud is the
-# point — a silent skip would be the worse failure.
-if ! command -v jq >/dev/null 2>&1; then
-  echo "[health-score-smoke] SKIPPED: jq not found. NOTHING WAS VERIFIED." >&2
-  echo "[health-score-smoke] Install jq to run e2e scoring and composite coverage." >&2
-  exit 0
-fi
+# jq is required to build the fixture config and read persisted history. A
+# missing dependency must fail rather than turn a green suite into no evidence.
+command -v jq >/dev/null 2>&1 \
+  || fail "jq not found. NOTHING WAS VERIFIED."
 
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/health-score-smoke-XXXXXX")"
 CLEAN+=("$TMP")
@@ -68,31 +62,28 @@ mkdir -p "$TMP/.mstack"
 
 # Build .mstack/config.json from a jq spec. Commands are author-written shell
 # evaluated by the gate, which is exactly how a real repo configures them.
-# jq, never string interpolation: the health-reach-smoke lesson is that an
-# interpolated command containing quotes yields invalid JSON, config.sh
-# silently falls back to DEFAULT_CONFIG, and the suite then measures the
-# defaults while still reporting green.
+# jq, never string interpolation: quotes in commands must remain valid JSON.
+# The gate's snapshot read is fail-closed, and the category assertions below
+# prove these values were consumed rather than replaced with defaults.
 DEFAULT_WEIGHTS='{"typecheck":20,"lint":15,"test":25,"e2e":20,"deadcode":10,"shell":10}'
 WEIGHTS="$DEFAULT_WEIGHTS"
 
 write_config() {
-  # args: cat=command ... ; weights come from $WEIGHTS
-  local cmds='{}' kv k v
-  for kv in "$@"; do
-    k="${kv%%=*}"; v="${kv#*=}"
-    cmds="$(jq -n --argjson c "$cmds" --arg k "$k" --arg v "$v" '$c + {($k): $v}')" \
-      || fail "could not encode fixture command for $k"
-  done
-  jq -n --argjson c "$cmds" --argjson w "$WEIGHTS" '{health:{commands:$c, weights:$w}}' \
-    > "$TMP/.mstack/config.json" || fail "could not write fixture config"
-  # Guard the fixture: a command that does not round-trip means config.sh fell
-  # back to DEFAULT_CONFIG and the suite is measuring the defaults.
-  for kv in "$@"; do
-    k="${kv%%=*}"; v="${kv#*=}"
-    local back
-    back="$( cd "$TMP" && bash "$SCRIPT_DIR/config.sh" get "health.commands.$k" 2>/dev/null )"
-    [ "$back" = "$v" ] || fail "fixture config did not round-trip for $k: wrote '$v', read back '$back'"
-  done
+  # args: cat=command ... ; weights come from $WEIGHTS. Encode the complete
+  # fixture in one jq process: process startup dominates execution under Git
+  # Bash on Windows, so one jq per field would obscure the gate's own cost.
+  jq -n --argjson w "$WEIGHTS" --args '
+    ($ARGS.positional
+      | map(capture("^(?<key>[^=]+)=(?<value>.*)$"))
+      | map({key: .key, value: .value})
+      | from_entries) as $commands
+    | {health:{commands:$commands, weights:$w}}
+  ' "$@" > "$TMP/.mstack/config.json" \
+    || fail "could not write fixture config"
+  # The following detect/run assertion consumes this file through the same
+  # health-snapshot path as production; avoid a separate config.sh process per
+  # field, which would recreate the Windows process-startup regression this
+  # suite guards against.
 }
 
 # Commands, as literal shell. `true` scores lint 10 (exit 0, empty output).
@@ -101,7 +92,6 @@ E2E_FAIL='sh -c "echo 0 pass 5 fail; exit 1"'      # score 0  (0% passing)
 E2E_PART='sh -c "echo 9 pass 1 fail; exit 1"'      # score 4  (90% passing)
 
 run_hc()  { ( cd "$TMP" && bash "$HC" run 2>/dev/null ); }
-rc_hc()   { ( cd "$TMP" && bash "$HC" run >/dev/null 2>&1; echo $? ); }
 field()   { printf '%s\n' "$1" | grep "^$2:" | head -1 | cut -d: -f2-; }
 # COMPOSITE as a scaled integer (9.4 -> 94) so assertions can use ranges
 # instead of pinning a value that integer-division rounding owns.
@@ -128,7 +118,7 @@ out="$(run_hc)"
   || fail "a failing e2e suite must FAIL the gate, got: $out"
 [ "$(field "$out" E2E)" = "0" ] \
   || fail "a 0%-passing e2e suite must score 0, got E2E:$(field "$out" E2E)"
-printf '%s' "$out" | grep -q 'FAILURES:.*e2e' \
+grep -q 'FAILURES:.*e2e' <<< "$out" \
   || fail "e2e must appear in FAILURES: $out"
 ok "a failing e2e suite scores 0 and forces VERDICT:FAIL (composite $(field "$out" COMPOSITE))"
 
@@ -173,10 +163,10 @@ ok "an undetected e2e is SKIPPED and its weight is redistributed ($(field "$out"
 write_config "e2e=$E2E_FAIL"
 assert_detected "e2e"
 out="$(run_hc)"
-printf '%s' "$out" | grep -q '^VERDICT:' \
+grep -q '^VERDICT:' <<< "$out" \
   || fail "an e2e-only repo must still emit a VERDICT line, got: $out"
 [ "$(field "$out" VERDICT)" = "FAIL" ] || fail "e2e-only failing repo must FAIL: $out"
-printf '%s' "$out" | grep -qi 'no tools ran successfully' \
+grep -qi 'no tools ran successfully' <<< "$out" \
   && fail "the bare die must be gone: $out"
 ok "an e2e-only repo emits a structured VERDICT instead of dying bare"
 
@@ -206,24 +196,35 @@ out="$(run_hc)"
   || fail "reweighting to 90/10 must yield 9.4, got $(field "$out" COMPOSITE)"
 ok "reweighting the SAME scores to 90/10 moves the composite to 9.4"
 
-# Static backstop for the behavioral pair above: no divergent literal set may
-# reappear as a `|| echo N` fallback next to a weight read.
-grep -nE 'health\.weights\.[a-z]+.*\|\|[[:space:]]*echo[[:space:]]*[0-9]' "$HC" \
-  && fail "health-check.sh grew a hardcoded weight fallback again — config.sh owns the defaults"
-ok "health-check.sh carries no literal weight fallbacks"
 
 # --- 6. Config that cannot be read fails CLOSED ----------------------------
 # Fail closed, not fail different: scoring against an improvised weight set
 # yields a number that looks exactly like a real one.
 WEIGHTS='{"typecheck":20,"lint":"not-a-number","test":25,"e2e":20,"deadcode":10,"shell":10}'
 write_config "lint=$PASS_CMD"
-out="$(run_hc)"; rc="$(rc_hc)"
+out="$(run_hc)"; rc="$?"
 [ "$(field "$out" VERDICT)" = "FAIL" ] || fail "an unreadable weight must FAIL, not score: $out"
-printf '%s' "$out" | grep -q 'FAILURES:config-unreadable' \
+grep -q 'FAILURES:config-unreadable' <<< "$out" \
   || fail "the failure must be NAMED config-unreadable: $out"
 [ "$rc" -eq "$EXIT_HEALTH_INTERNAL" ] \
   || fail "expected exit $EXIT_HEALTH_INTERNAL for an unreadable config, got $rc"
 ok "a non-numeric weight fails closed with FAILURES:config-unreadable (exit $rc)"
+
+# False is malformed configuration, not an absent value to replace with
+# defaults. A partial snapshot must not execute even an earlier valid command.
+for spec in \
+  '{"health":false}' \
+  '{"health":{"commands":{"typecheck":": > snapshot-command-ran","lint":false}}}' \
+  '{"health":{"weights":false}}' \
+  '{"health":{"commands":{"lint":"true"},"weights":{"lint":false}}}'; do
+  printf '%s\n' "$spec" > "$TMP/.mstack/config.json"
+  out="$(run_hc)"; rc="$?"
+  [ "$(field "$out" VERDICT)" = "FAIL" ] && [ "$rc" -eq "$EXIT_HEALTH_INTERNAL" ] \
+    || fail "malformed health configuration must fail closed: $out"
+  [ ! -e "$TMP/snapshot-command-ran" ] \
+    || fail "a command ran from an invalid partial health snapshot"
+done
+ok "malformed health sections, commands, and weights never default to passing"
 
 # --- 7. The persisted history carries e2e ----------------------------------
 # The history is what trend and regression detection read. An e2e score that

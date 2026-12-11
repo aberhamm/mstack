@@ -183,7 +183,7 @@ policy_check() {
     "trust-boundary validation, data-loss prevention, error handling, security, accessibility and required operational safeguards" \
     "optional simpler alternative must not block an implementable approved plan" \
     "existing architectural blocker failure path"; do
-    if ! printf '%s' "$section" | grep -qiF -- "$phrase"; then
+    if ! grep -qiF -- "$phrase" <<<"$section"; then
       echo "missing policy directive in $path: $phrase" >&2
       return 1
     fi

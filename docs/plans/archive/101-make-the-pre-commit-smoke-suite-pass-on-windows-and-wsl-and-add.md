@@ -1,13 +1,16 @@
 ---
 id: 101
 title: make the pre-commit smoke suite pass on Windows and WSL, and add seam-check-smoke to it
-status: pending
+status: done
 blocked-by: []
 priority:
 goal: make-the-pre-commit-smoke-suite-pass-on-windows-and-wsl-and-add
 allows-migrations: false
 needs-review: none
 created: 2026-12-04
+completed: 2026-12-10
+reviewed: false
+qa: automated
 ---
 
 ## Plain-English Summary
@@ -120,11 +123,18 @@ oracle, so be specific):
       checks for `jq` (and `ruby` with `--metadata`); a missing tool exits 1
       with one line naming each missing tool, the environment it is missing
       from (WSL when the WSL_DISTRO_NAME variable is set, else `uname -s`), and the
-      `MSTACK_SKIP_SMOKE=1` bypass, and no suite runs. Otherwise it runs each suite exactly as the
-      hook does today (repository-local git variables unset,
-      `GIT_ALLOW_PROTOCOL=file`), prints the existing
-      `<suite>.sh FAILED` line plus the last 15 log lines for each failure,
-      and exits nonzero if any suite failed.
+      `MSTACK_SKIP_SMOKE=1` bypass, and no suite runs. Otherwise it runs the
+      suites concurrently, at most `min(nproc, 8)` at a time (a fixed cap in
+      the script, not read from the environment), each exactly as the hook
+      does today (repository-local git variables unset,
+      `GIT_ALLOW_PROTOCOL=file`) with its output in its own log. Suites that
+      share state outside their own `mktemp` paths (fixed `/tmp` names,
+      writes under `$HOME`, global git config) run afterward, one at a time,
+      from a second list in the same script. As each suite finishes it prints
+      one line `mstack smoke: <suite> ok|FAILED (<N> s)`. After all suites
+      finish it prints the existing `<suite>.sh FAILED` line plus the last 15
+      log lines for each failure, in suite-list order, and exits nonzero if
+      any suite failed.
 - [ ] `.githooks/pre-commit` and `skills/mstack-run/hooks/pre-commit` stay
       byte-identical. `_mstack_repo_smoke` keeps its current gates
       (`MSTACK_SKIP_SMOKE`, the `skills/mstack-run/scripts` presence check,
@@ -132,18 +142,27 @@ oracle, so be specific):
       longer contains a suite list. It runs
       `bash <root>/skills/mstack-run/scripts/repo-smoke.sh [--metadata]`
       directly when `uname -s` is not `MINGW*`/`MSYS*`/`CYGWIN*`.
-- [ ] Under Git Bash, the hook runs the runner inside WSL against the same
-      checkout: it translates the root with `wsl.exe wslpath -a`, sets
-      `MSTACK_SKILL_DIR=<wsl root>/skills` so suites resolve this checkout's
-      skills rather than anything installed in WSL, and passes the runner's
-      exit status through. A commit from Git Bash that stages a `.sh` file
-      and passes the suite in WSL is accepted; one where a suite fails in WSL
-      is refused with that suite's output. When `wsl.exe` is not on PATH or
-      `wslpath` fails, the commit is refused with one line naming WSL and the
+- [ ] Under Git Bash, the hook runs the runner inside WSL against a snapshot
+      of the checkout on WSL's own filesystem: it translates the root with
+      `wsl.exe wslpath -a`, and inside WSL copies the working tree (tracked
+      plus untracked-not-ignored files, as `git ls-files -co --exclude-standard`
+      lists them) into a `mktemp -d` directory under WSL `/tmp`, as a git
+      repository whose HEAD is the checkout's HEAD, whose index carries the
+      checkout's staged entries (modes included), and whose working tree
+      matches the checkout's working tree. The snapshot has no hooks
+      configured and never writes back to the checkout. The hook sets
+      `MSTACK_SKILL_DIR=<snapshot>/skills` so suites resolve the snapshot's
+      skills rather than anything installed in WSL, passes the runner's exit
+      status through, and deletes the snapshot on every exit, timeouts
+      included. A commit from Git Bash that stages a `.sh` file and passes the
+      suite in WSL is accepted; one where a suite fails in WSL is refused with
+      that suite's output. When `wsl.exe` is not on PATH or `wslpath` fails,
+      the commit is refused with one line naming WSL and the
       `MSTACK_SKIP_SMOKE=1` bypass. A staged set that touches no executable
       surface and no SKILL.md never invokes `wsl.exe`.
-- [ ] The delegated WSL run is capped at 300 s: inside WSL the hook runs
-      `timeout --kill-after=10 <limit> bash <runner> ...`. On exit 124 or 137 the
+- [ ] The delegated WSL run, snapshot creation included, is capped at 300 s:
+      inside WSL the hook runs `timeout --kill-after=10 <limit>` around the
+      snapshot step and the runner. On exit 124 or 137 the
       commit is refused with one line naming the limit in seconds and the
       `MSTACK_SKIP_SMOKE=1` bypass, followed by the runner's last output
       lines. The limit lives in one named variable in the hook
@@ -182,10 +201,13 @@ oracle, so be specific):
 - [ ] With jq installed in WSL, `repo-smoke.sh` passes in WSL Ubuntu against
       a fresh clone and against the Windows checkout through `/mnt/c`, and a
       real commit from Git Bash that stages a `.sh` file goes through the
-      hook without `MSTACK_SKIP_SMOKE`. Record the wall time of the
-      delegated run in the Implementation Notes (the fresh-clone WSL baseline
-      is 160 s; the `/mnt/c` run is unmeasured). If the `/mnt/c` run takes
-      longer than 300 s, stop and report the time; do not raise the limit.
+      hook without `MSTACK_SKIP_SMOKE`, within the 300 s limit. Record the
+      per-suite times and the total wall time of the delegated run in the
+      Implementation Notes (2026-12-09 sequential baselines: 157 s fresh
+      clone in WSL, 224 s on `/mnt/c`, and one hook run killed at 300 s with
+      review-gate-smoke alone at 254 s on `/mnt/c` under load). If the
+      delegated run still exceeds 300 s, stop and report the per-suite times;
+      do not raise the limit.
 - [ ] `bin/mstack-hook-isolation-smoke` copies `repo-smoke.sh` into its
       fixture next to the hook and still passes: the detached-worktree commit
       runs the stub suite through the runner and leaves the primary repo's
@@ -222,15 +244,30 @@ turning the commit into the same long wait; it is fixed in the hook rather
 than configurable, and it applies only to the delegated run (macOS lacks
 GNU `timeout`, and native Linux runs are not slow).
 
-**Why run WSL against the Windows checkout through `/mnt/c`, not a copy:**
-the suites exercise the working tree, so the delegated run must see the same
-uncommitted edits the Windows hook sees. A copy or clone would need a sync
-step and could diverge. WSL git reads the checkout's repo config
-(`core.filemode=false` included); verified 2026-12-04 that
-`git status` works there without a `safe.directory` error. After
-`.gitattributes`, WSL git and Windows git agree on content. `/mnt/c` I/O is
-slower than ext4; most suites build their fixtures in WSL's own `/tmp`, so
-the cost is expected to be small, and the worker measures it.
+**Why a WSL-native snapshot, not the checkout through `/mnt/c` (changed
+2026-12-09):** the first two runs read the checkout through `/mnt/c`, and
+the real hook commit was killed at the 300 s limit (306 s wall).
+review-gate-smoke alone took 254 s there, against a 157 s total for the
+whole sequential suite on a WSL-native clone. Each suite forks many `git`
+processes against the repo, and every one of them pays 9p I/O on `/mnt/c`.
+A snapshot copied into WSL `/tmp` pays that cost once, in one `tar` stream.
+It still sees the uncommitted edits, because it copies the working tree
+rather than cloning HEAD. The copy is made fresh on every commit and thrown
+away afterward, so it cannot drift from the checkout. The snapshot's index
+copies the checkout's staged entries (`git ls-files -s -z` into
+`git update-index -z --index-info`), not HEAD: an index equal to HEAD would
+hide new and mode-changed staged scripts from `script-mode-smoke`, which the
+round-3 review caught. The staged-set decisions still stay in the hook.
+
+**Why run suites concurrently (changed 2026-12-09):** timings on this
+laptop vary from run to run by more than the 300 s budget allows (waiver-smoke
+took 324 s alone during one loaded run). Concurrency keeps the total near the
+slowest suite instead of the sum. Suites already build fixtures in their own
+`mktemp` directories. Any suite that touches shared state stays in a serial
+list rather than being rewritten, because isolating it is outside this
+plan's scope. The fixed `min(nproc, 8)` cap avoids overloading a laptop that
+is running other sessions. The per-suite completion line means a timeout's
+output tail names what finished.
 
 **Why extract `repo-smoke.sh`:** the delegated and native paths must run the
 same list with the same environment scrubbing. Keeping the list in the hook
@@ -343,10 +380,12 @@ self-test` in `repo-smoke.sh`. This plan does not register them.
 
 - `.gitattributes`: new, `* text=auto eol=lf`.
 - `skills/mstack-run/scripts/repo-smoke.sh`: new, `100755`. Preflight,
-  optional metadata check, suite list including `seam-check-smoke`, runner.
+  optional metadata check, suite list including `seam-check-smoke`,
+  concurrent runner with a serial list for suites that share state.
 - `.githooks/pre-commit` and `skills/mstack-run/hooks/pre-commit`:
-  `_mstack_repo_smoke` calls the runner natively or through WSL; suite list
-  removed; drive-letter absolute test in `_chain_prior_precommit`.
+  `_mstack_repo_smoke` calls the runner natively, or under Git Bash through
+  WSL on a WSL-native snapshot; suite list removed; drive-letter absolute
+  test in `_chain_prior_precommit`.
 - `.githooks/pre-push` and `skills/mstack-run/hooks/pre-push`: drive-letter
   absolute test in `_chain_prior_prepush`.
 - `skills/mstack-run/scripts/lib.sh`: `repo_root` normalizes to `pwd` form.
@@ -408,12 +447,14 @@ self-test` in `repo-smoke.sh`. This plan does not register them.
    jq-guarded suites with jq hidden and assert each exits nonzero and
    prints `jq not found`.
 7. Write `repo-smoke.sh` (preflight, `--metadata`, suite list with
-   `seam-check-smoke`, runner moved from the hook). Rewrite
-   `_mstack_repo_smoke` in the shipped source
-   `skills/mstack-run/hooks/pre-commit` to call it natively or through WSL,
-   then copy the file to `.githooks/pre-commit`; make the pre-push edits the
-   same way. Update `bin/mstack-hook-isolation-smoke` to copy the runner into
-   its fixture.
+   `seam-check-smoke`, concurrent runner with per-suite logs and completion
+   lines). Audit each suite for state shared outside its own `mktemp` paths
+   and put those suites in the serial list. Rewrite `_mstack_repo_smoke` in
+   the shipped source `skills/mstack-run/hooks/pre-commit` to call it
+   natively, or through WSL on a snapshot under WSL `/tmp` that is deleted on
+   every exit, then copy the file to `.githooks/pre-commit`; make the
+   pre-push edits the same way. Update `bin/mstack-hook-isolation-smoke` to
+   copy the runner into its fixture.
 8. Run the Git Bash checks on the Windows checkout, `repo-smoke.sh` in WSL on
    a fresh clone and on `/mnt/c`, and a real Git Bash commit through the
    hook; fix anything still failing that is caused by the platform rather
@@ -455,12 +496,19 @@ Design, "Where checks run"); the rest are shell-neutral.
 - [manual] In WSL with jq installed: `repo-smoke.sh` passes against a fresh
   clone and against `/mnt/c/.../mstack`.
 - [manual] From Git Bash, a commit that stages a `.sh` file runs the suite in
-  WSL and is accepted without `MSTACK_SKIP_SMOKE`; with `wsl.exe` hidden
+  WSL on a snapshot and is accepted without `MSTACK_SKIP_SMOKE` within 300 s
+  (record total and per-suite times); afterward no `mktemp` snapshot
+  directory from the run is left under WSL `/tmp`. With `wsl.exe` hidden
   from PATH, the same commit is refused with the one-line WSL message.
+- [manual] Concurrency safety: two back-to-back `repo-smoke.sh` runs in WSL
+  both pass with identical per-suite ok/FAILED results, and with one suite
+  temporarily made to `exit 1`, the runner exits nonzero and prints that
+  suite's FAILED block (restore afterward).
 - [manual] From Git Bash, with `MSTACK_WSL_SMOKE_LIMIT` temporarily edited to
   `5` in `.githooks/pre-commit` only, the same commit is refused with the
-  limit line (naming 5 s) and no WSL suite process is left running
-  (`wsl.exe -e pgrep -f repo-smoke` prints nothing); restore with
+  limit line (naming 5 s), no WSL suite process is left running
+  (`wsl.exe -e pgrep -f repo-smoke` prints nothing), and the snapshot
+  directory is gone; restore with
   `git checkout .githooks/pre-commit`.
 - [manual] Maintainer, after merge: `MSTACK_LINK_MODE=copy ./setup` on
   Windows, then `file ~/.claude/skills/mstack-run/scripts/install-paths.sh`
@@ -475,3 +523,69 @@ section manually — it is generated from the subagent's result block.
 Contains: summary of what was implemented, files changed (modified vs
 created), and the implementation commit hash with message.
 -->
+
+## Implementation Notes
+
+Fixed all SC2337 sites without suppressions and resolved all three independent review findings: the WSL snapshot preserves staged script modes, the hook-chain fixture exercises the no-install fallback, and foreground workers receive terminal interrupts. The normalized throwaway clone had 0 `w/crlf` files; its real Git Bash hook accepted the commit in 74 s with all 20 suites passing, and the missing-WSL, bad-mode, and 5 s timeout probes were refused as expected, with no leftover snapshot or runner. The approved design uses a WSL-native snapshot and up to eight workers; other deviations were disabling MSYS argument conversion for WSL paths, allowing a verified Windows junction, preserving uncommitted files during LF normalization, and updating stale picker and hook fixtures. `gitleaks` was unavailable and the existing hook skipped only that scan; the maintainer-only post-merge setup was not run, the source checkout remains uncommitted, and final evidence and review are in `.mstack/evidence/plan-101/summary.md` and `.mstack/reviews/plan-101.json`.
+
+**Files changed:**
+
+- `.gitattributes` (modified)
+- `.githooks/pre-commit` (modified)
+- `.githooks/pre-push` (modified)
+- `AGENTS.md` (modified)
+- `CHANGELOG.md` (modified)
+- `bin/mstack-codex-smoke` (modified)
+- `bin/mstack-hook-isolation-smoke` (modified)
+- `bin/mstack-install-agents` (modified)
+- `bin/mstack-setup-smoke` (modified)
+- `bin/mstack-update-check` (modified)
+- `bin/mstack-update-check-smoke.sh` (modified)
+- `docs/rules/development-commands-detail.md` (modified)
+- `setup` (modified)
+- `skills/mstack-handoff/scripts/codex-threads-smoke.sh` (modified)
+- `skills/mstack-run/hooks/pre-commit` (modified)
+- `skills/mstack-run/hooks/pre-push` (modified)
+- `skills/mstack-run/scripts/amendment-repass-smoke.sh` (modified)
+- `skills/mstack-run/scripts/amendment-repass.sh` (modified)
+- `skills/mstack-run/scripts/brief-content-smoke.sh` (modified)
+- `skills/mstack-run/scripts/config.sh` (modified)
+- `skills/mstack-run/scripts/fixture-lint-smoke.sh` (modified)
+- `skills/mstack-run/scripts/fixture-lint.sh` (modified)
+- `skills/mstack-run/scripts/fixtures/waiver/fixture.sh` (modified)
+- `skills/mstack-run/scripts/handoff.sh` (modified)
+- `skills/mstack-run/scripts/health-check.sh` (modified)
+- `skills/mstack-run/scripts/health-reach-smoke.sh` (modified)
+- `skills/mstack-run/scripts/health-reach.sh` (modified)
+- `skills/mstack-run/scripts/health-score-smoke.sh` (modified)
+- `skills/mstack-run/scripts/hook-chain-smoke.sh` (modified)
+- `skills/mstack-run/scripts/hook-env-smoke.sh` (modified)
+- `skills/mstack-run/scripts/init.sh` (modified)
+- `skills/mstack-run/scripts/install-paths-smoke.sh` (modified)
+- `skills/mstack-run/scripts/install-paths.sh` (modified)
+- `skills/mstack-run/scripts/lib.sh` (modified)
+- `skills/mstack-run/scripts/paperclip.sh` (modified)
+- `skills/mstack-run/scripts/paperclip_lifecycle.sh` (modified)
+- `skills/mstack-run/scripts/pick-next-smoke.sh` (modified)
+- `skills/mstack-run/scripts/pick-next.sh` (modified)
+- `skills/mstack-run/scripts/premise-lint-smoke.sh` (modified)
+- `skills/mstack-run/scripts/premise-lint.sh` (modified)
+- `skills/mstack-run/scripts/result-gate-smoke.sh` (modified)
+- `skills/mstack-run/scripts/result-gate.sh` (modified)
+- `skills/mstack-run/scripts/review-gate-smoke.sh` (modified)
+- `skills/mstack-run/scripts/review-gate.sh` (modified)
+- `skills/mstack-run/scripts/rule-toggle-smoke.sh` (modified)
+- `skills/mstack-run/scripts/seam-check-smoke.sh` (modified)
+- `skills/mstack-run/scripts/seam-check.sh` (modified)
+- `skills/mstack-run/scripts/simplifier-brief-smoke.sh` (modified)
+- `skills/mstack-run/scripts/verify-lint-smoke.sh` (modified)
+- `skills/mstack-run/scripts/verify-lint.sh` (modified)
+- `skills/mstack-run/scripts/waiver-smoke.sh` (modified)
+- `skills/mstack-run/scripts/waiver.sh` (modified)
+- `skills/mstack-run/scripts/wrapup-ending-smoke.sh` (modified)
+- `docs/plans/101-make-the-pre-commit-smoke-suite-pass-on-windows-and-wsl-and-add.md` (modified)
+- `skills/mstack-run/scripts/repo-smoke.sh` (created)
+
+**Commit:** `09b194f` — `fix(mstack-run): run the pre-commit smoke suite on Windows through a WSL snapshot`
+
+**Delegated run (real Git Bash commit of `09b194f`):** 168 s wall, all 20 suites passed. Per suite: waiver 82 s, health-score 51 s, result-gate 40 s, plan-ref 39 s, review-gate 35 s, fixture-lint 26 s, premise-lint 25 s, pick-next 20 s, install-paths 16 s, amendment-repass 13 s, hook-chain 11 s, verify-lint 9 s, health-reach 6 s, rule-toggle 5 s, hook-env 3 s, wrapup-scan 2 s, brief-content 2 s, script-mode, wrapup-ending and seam-check under 1 s each.

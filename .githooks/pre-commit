@@ -94,47 +94,75 @@ _find_review_gate() {
 # plan-038 model.
 _mstack_repo_smoke() {
   [ -z "${MSTACK_SKIP_SMOKE:-}" ] || return 0
-  local root
+  local root staged metadata_flag="" runner status output
+  local MSTACK_WSL_SMOKE_LIMIT=300
   root="$(git rev-parse --show-toplevel 2>/dev/null)" || return 0
+  root="$(cd "$root" && pwd)" || return 0
   [ -d "$root/skills/mstack-run/scripts" ] || return 0
-
-  if git diff --cached --name-only --diff-filter=ACMR | grep -qE '^(skills/.*/SKILL.md|bin/mstack-metadata-check)$'; then
-    ruby "$root/bin/mstack-metadata-check" || return 1
+  staged="$(git diff --cached --name-only --diff-filter=ACMR 2>/dev/null)"
+  if grep -qE '^(skills/.*/SKILL.md|bin/mstack-metadata-check)$' <<< "$staged"; then
+    metadata_flag="--metadata"
   fi
+  grep -qE '^(skills/.*\.sh$|skills/mstack-run/hooks/|bin/|setup$)' <<< "$staged" \
+    || [ -n "$metadata_flag" ] || return 0
+  runner="$root/skills/mstack-run/scripts/repo-smoke.sh"
 
-  git diff --cached --name-only --diff-filter=ACMR 2>/dev/null \
-    | grep -qE '^(skills/.*\.sh$|skills/mstack-run/hooks/|bin/|setup$)' || return 0
-
-  local s log failed=0
-  # NOTE: the mktemp template MUST end in X's — BSD/macOS rejects a suffix and
-  # fails with a misleading "File exists". That exact bug killed plan-doctor's
-  # codex audit; do not reintroduce it here.
-  log="$(mktemp "${TMPDIR:-/tmp}/mstack-smoke-XXXXXX")" || return 0
-  for s in script-mode-smoke review-gate-smoke verify-lint-smoke health-reach-smoke health-score-smoke wrapup-scan-smoke plan-ref-smoke hook-chain-smoke hook-env-smoke pick-next-smoke premise-lint-smoke rule-toggle-smoke fixture-lint-smoke brief-content-smoke amendment-repass-smoke wrapup-ending-smoke handoff-spawn-smoke install-paths-smoke result-gate-smoke waiver-smoke; do
-    [ -f "$root/skills/mstack-run/scripts/$s.sh" ] || continue
-    # Git exports repository-local variables to hooks. Fixture suites must
-    # resolve their own repositories rather than mutate this hook's index/HEAD.
-    if ! (
-      while IFS= read -r git_variable; do
-        unset "$git_variable"
-      done < <(git rev-parse --local-env-vars)
-      # Fixture suites use local repositories only; deny external Git transport.
-      export GIT_ALLOW_PROTOCOL=file
-      bash "$root/skills/mstack-run/scripts/$s.sh"
-    ) >"$log" 2>&1; then
-      echo "mstack pre-commit: $s.sh FAILED" >&2
-      tail -15 "$log" >&2
-      failed=1
-    fi
-  done
-  rm -f "$log"
-  if [ "$failed" -ne 0 ]; then
-    echo "" >&2
-    echo "Commit refused: mstack smoke suite failed. Fix it, or bypass with" >&2
-    echo "MSTACK_SKIP_SMOKE=1 git commit ... (or --no-verify)." >&2
-    return 1
-  fi
-  return 0
+  case "$(uname -s)" in
+    MINGW*|MSYS*|CYGWIN*)
+      if ! command -v wsl.exe >/dev/null 2>&1; then
+        echo "mstack pre-commit: WSL is required to run smoke suites from Git Bash; bypass deliberately with MSTACK_SKIP_SMOKE=1." >&2
+        return 1
+      fi
+      local wsl_root
+      wsl_root="$(wsl.exe wslpath -a "$root" 2>&1 | tr -d '\0\r')" || {
+        echo "mstack pre-commit: WSL could not translate the checkout path; bypass deliberately with MSTACK_SKIP_SMOKE=1." >&2
+        return 1
+      }
+      # Keep cleanup outside timeout, which signals the inner process group.
+      output="$(MSYS2_ARG_CONV_EXCL='*' wsl.exe -e bash -lc '
+        set -eu
+        snap=$(mktemp -d /tmp/mstack-smoke-snapshot-XXXXXX)
+        trap '\''rm -rf -- "$snap"'\'' EXIT
+        timeout --kill-after=10 "$2" bash -c '\''
+          set -euo pipefail
+          root=$1 snap=$2
+          while IFS= read -r git_variable; do
+            unset "$git_variable"
+          done < <(git rev-parse --local-env-vars)
+          export GIT_ALLOW_PROTOCOL=file
+          git clone -q --no-checkout --no-hardlinks -c core.hooksPath=/dev/null -- "$root" "$snap"
+          # The mode smoke reads the index, including newly staged scripts.
+          git -C "$root" ls-files -s -z | git -C "$snap" update-index -z --index-info
+          cd "$root"
+          # Cached paths include working-tree deletions. Copy only existing
+          # paths, and never recurse through a path that became a directory.
+          git ls-files -z --deduplicate -co --exclude-standard |
+            while IFS= read -r -d "" path; do
+              if [[ -e "$path" || -L "$path" ]]; then
+                printf "%s\0" "$path"
+              fi
+            done |
+            tar --create --no-recursion --null --files-from=- |
+            tar --extract --directory="$snap"
+          cd "$snap"
+          # A timed-out suite can leave its own fixtures behind. Include them
+          # in the outer trap without making them part of the working tree.
+          export TMPDIR="$snap/.git/smoke-tmp" MSTACK_SKILL_DIR="$snap/skills"
+          mkdir -p "$TMPDIR"
+          exec bash skills/mstack-run/scripts/repo-smoke.sh ${3:+"$3"}
+        '\'' _ "$1" "$snap" "$3"
+      ' _ "$wsl_root" "$MSTACK_WSL_SMOKE_LIMIT" "$metadata_flag" 2>&1 | tr -d '\0')"
+      status=${PIPESTATUS[0]}
+      if [ "$status" -eq 124 ] || [ "$status" -eq 137 ]; then
+        echo "mstack pre-commit: WSL smoke suite exceeded ${MSTACK_WSL_SMOKE_LIMIT} s; bypass deliberately with MSTACK_SKIP_SMOKE=1." >&2
+        tail -15 <<< "$output" >&2
+        return 1
+      fi
+      printf '%s\n' "$output"
+      return "$status"
+      ;;
+    *) bash "$runner" ${metadata_flag:+"$metadata_flag"} ;;
+  esac
 }
 _mstack_repo_smoke || exit 1
 
@@ -195,15 +223,15 @@ _chain_prior_precommit() {
   root="$(git rev-parse --show-toplevel 2>/dev/null)" || return 0
   prior="$(git config --get mstack.priorHooksPath 2>/dev/null || true)"
   if [ -n "$prior" ]; then
-    case "$prior" in /*) abs="$prior" ;; *) abs="$root/$prior" ;; esac
+    case "$prior" in /*|[A-Za-z]:[\\/]*|\\\\*) abs="$prior" ;; *) abs="$root/$prior" ;; esac
   else
     git_dir="$(git rev-parse --git-dir 2>/dev/null)" || return 0
-    case "$git_dir" in /*) abs="$git_dir/hooks" ;; *) abs="$root/$git_dir/hooks" ;; esac
+    case "$git_dir" in /*|[A-Za-z]:[\\/]*|\\\\*) abs="$git_dir/hooks" ;; *) abs="$root/$git_dir/hooks" ;; esac
   fi
   cur="$(git config --get core.hooksPath 2>/dev/null || true)"
   if [ -n "$cur" ]; then
-    case "$cur" in /*) : ;; *) cur="$root/$cur" ;; esac
-    [ "$abs" != "$cur" ] || return 0
+    case "$cur" in /*|[A-Za-z]:[\\/]*|\\\\*) : ;; *) cur="$root/$cur" ;; esac
+    [ ! "$abs" -ef "$cur" ] || return 0
   fi
   hook="$abs/pre-commit"
   [ -x "$hook" ] || return 0

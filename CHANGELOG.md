@@ -199,6 +199,54 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
   delegation for implementation is now mandated rather than implied.
 
 ### Fixed
+- **Bash scripts keep LF line endings on Windows.** Normalize CRLF shell
+  entrypoints and helpers to LF, and add Git attributes for shell scripts,
+  setup, bin entrypoints, and hooks to prevent CRLF checkouts. Installed skill
+  copies on the affected device were repaired without changing script logic.
+- **Review-gate paths work under native Git Bash.** Canonicalize Git's Windows
+  repository root to Bash's path form, and preserve readable absolute plan
+  paths outside the current checkout, including paths containing spaces.
+  External plans still receive the same fail-closed review checks.
+- **Update checks accept local commits without reporting a false update.**
+  Different local and origin tips count as current when origin has no commits
+  missing locally. Smoke fixtures cover both local-only and divergent history.
+- **Health checks read one complete config snapshot.** Commands and weights
+  are loaded in one config process instead of spawning Bash, Git, and jq per
+  field, preventing Git Bash smoke timeouts. Malformed config fails closed
+  before any partial snapshot command runs; null or missing values retain the
+  existing defaults and no-jq detection retains its degraded behavior.
+- **Health autodetection avoids early-reader pipefail races.** ESLint,
+  Playwright, and Cypress config discovery checks the first matching path
+  directly instead of piping it to `grep -q`.
+- **MStack shell lint avoids early-reader `grep` races.** The affected smoke
+  assertions and lint, result-gate, and waiver checks no longer depend on
+  whether a producer exits before `grep -q` closes its input under `pipefail`.
+- **Git Bash pre-commit runs the smoke suites on a disposable WSL-native
+  snapshot.** The runner executes isolated suites concurrently, with up to
+  eight workers, per-suite timings, and failure logs in suite-list order.
+  The 300-second deadline covers both the snapshot copy and the runner.
+- **Picker paths use the shared native-Bash root resolver.** Smoke fixtures
+  compare directory identity instead of Windows-versus-Bash path spellings,
+  abort on setup failure before writing plans, and keep child repos under one
+  parent-owned temporary directory so cleanup survives command substitutions.
+  Diagnostic assertions also avoid early-reader pipefail races.
+- **Waiver smoke fixtures ignore inherited commit-date overrides.** Fixture
+  commits use the same current UTC date as their waivers, preventing false
+  future-date rejections without relaxing the production history guard.
+- **Missing-jq smoke fixtures do not clone the host PATH.** Ten small wrappers
+  execute the real startup/parser tools without exposing jq, avoiding Git Bash
+  copies of thousands of executables and system files. Both child suites must
+  reach their explicit missing-jq failure, not merely exit for an unrelated error.
+  Waiver diagnostic assertions also avoid early-reader pipefail races without
+  changing their required results.
+- **Prior-hook chaining accepts native Windows absolute paths.** Both the
+  review gate and standalone pre-commit/pre-push fallbacks recognize drive and
+  UNC paths. Recursion guards compare directory identity across path spellings;
+  staged-file discovery also avoids early-reader pipefail races.
+- **Windows installation smoke uses a genuine directory link.** A junction
+  preserves linked-layout coverage when Git Bash would copy `ln -s` targets;
+  native Git config paths are compared after physical directory resolution.
+  Cleanup unlinks the fixture link without recursion before deleting copies.
 - **Portable skill discovery and metadata.** Skills resolve helpers from their
   loaded installation instead of assuming a personal checkout. Descriptions
   stay within the 1,024-character limit, tool metadata uses portable strings,

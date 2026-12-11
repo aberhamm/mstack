@@ -37,6 +37,20 @@ changing directory to a temporary fixture does not isolate Git while those
 variables remain set. `bin/mstack-hook-isolation-smoke` exercises an actual
 detached-worktree commit and verifies the primary repo's metadata is unchanged.
 
+`jq` is required by the canonical smoke runner:
+
+```bash
+bash skills/mstack-run/scripts/repo-smoke.sh
+```
+
+The runner owns the suite registry. Independent suites run in parallel (up to
+eight workers); suites with shared writes run afterward, one at a time.
+The hook invokes the runner natively on Unix. From Git Bash, the hook takes a
+temporary WSL-native snapshot of the checkout's working tree and runs the suite
+there. The 300 s deadline includes the copy, and the hook removes the snapshot
+even on timeout. Metadata changes add `--metadata`, which also requires Ruby
+in the runner's environment.
+
 **Do not run `./setup` merely to sync the hook** (or for any routine purpose).
 From a development checkout it now links into the configured Skillshare source,
 not `dirname(repo)`, but it also refreshes hooks and may run `skillshare sync`.

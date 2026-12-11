@@ -60,6 +60,60 @@ cmd_get() {
   [ -n "$val" ] && echo "$val" || exit 2
 }
 
+# Emit the complete health configuration as NUL-delimited
+# category/command/weight triples. Health checking reads all twelve values on
+# every run; serving them in one process avoids repeatedly starting Bash, Git,
+# and jq (especially expensive under Git Bash on Windows). A malformed config
+# fails the whole snapshot so callers can fail closed rather than mixing file
+# values with defaults.
+cmd_health_snapshot() {
+  local input="$CONFIG_FILE"
+  if [ ! -f "$input" ]; then
+    input="-"
+  fi
+
+  if ! has_jq; then
+    # Preserve the existing degraded json_get behavior for detection. Missing
+    # weights remain unreadable and the run gate refuses to score them.
+    local category command weight
+    for category in typecheck lint test e2e deadcode shell; do
+      command="$(cmd_get "health.commands.$category" 2>/dev/null)" || command=""
+      weight="$(cmd_get "health.weights.$category" 2>/dev/null)" || weight=""
+      printf '%s\0%s\0%s\0' "$category" "$command" "$weight"
+    done
+    return 0
+  fi
+
+  if [ "$input" = "-" ]; then
+    printf '%s\n' "$DEFAULT_CONFIG"
+  else
+    cat "$input"
+  fi | jq -rj --argjson defaults "$DEFAULT_CONFIG" '
+    def categories: ["typecheck", "lint", "test", "e2e", "deadcode", "shell"];
+    (.health | if . == null then {} else . end) as $health
+    | if ($health | type) != "object" then
+        error("health must be an object")
+      else
+        .
+      end
+    | ($health.commands | if . == null then {} else . end) as $commands
+    | ($health.weights | if . == null then {} else . end) as $weights
+    | if ($commands | type) != "object" or ($weights | type) != "object" then
+        error("health commands and weights must be objects")
+      else
+        .
+      end
+    | categories[] as $category
+    | ($commands[$category] | if . == null then "" else . end) as $command
+    | ($weights[$category] | if . == null then $defaults.health.weights[$category] else . end) as $weight
+    | if ($command | type) != "string" then
+        error("health command must be a string")
+      else
+        $category, "\u0000", $command, "\u0000", ($weight | tostring), "\u0000"
+      end
+  '
+}
+
 cmd_set() {
   local path="${1:-}" value="${2:-}"
   [ -n "$path" ] || die "usage: config.sh set <dotpath> <value>"
@@ -141,6 +195,7 @@ cmd_reset() {
 case "${1:-show}" in
   init)  cmd_init ;;
   get)   cmd_get "${2:-}" ;;
+  health-snapshot) cmd_health_snapshot ;;
   set)   cmd_set "${2:-}" "${3:-}" ;;
   show)  cmd_show ;;
   reset) cmd_reset ;;
@@ -151,5 +206,5 @@ case "${1:-show}" in
     else
       python3 "$SCRIPT_DIR/paperclip_onboarding.py" "${2:-status}" --repo "$(repo_root)" "${@:3}"
     fi ;;
-  *)     die "usage: config.sh {init|get|set|show|reset|paperclip}" ;;
+  *)     die "usage: config.sh {init|get|set|show|reset|health-snapshot|paperclip}" ;;
 esac

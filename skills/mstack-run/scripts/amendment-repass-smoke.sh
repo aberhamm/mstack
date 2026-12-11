@@ -48,6 +48,9 @@ PASSED=0
 fail() { echo "[amendment-repass-smoke] FAIL: $*" >&2; exit 1; }
 ok()   { PASSED=$((PASSED + 1)); echo "[amendment-repass-smoke] ok: $*"; }
 
+command -v jq >/dev/null 2>&1 \
+  || fail "jq not found. NOTHING WAS VERIFIED."
+
 [ -f "$AR" ] || fail "amendment-repass.sh does not exist yet — implement it (this is the expected pre-implementation failure)"
 
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/amendment-repass-smoke-XXXXXX")"
@@ -119,11 +122,11 @@ sed -i.bak 's/The handler returns 200./The handler returns 200 and sets a Locati
 rm -f "$TMP/docs/plans/010-fixture.md.bak"
 
 d="$(run diff 010 1)"
-printf '%s' "$d" | grep -q '^+.*Location header' \
+grep -q '^+.*Location header' <<<"$d" \
   || fail "diff must carry the added text, got: $d"
-printf '%s' "$d" | grep -q '^-.*returns 200\.' \
+grep -q '^-.*returns 200\.' <<<"$d" \
   || fail "diff must carry the removed text, got: $d"
-printf '%s' "$d" | grep -q 'Do the thing' \
+grep -q 'Do the thing' <<<"$d" \
   && fail "diff must be scoped to the amendment, not the whole plan"
 ok "capture then diff round-trips the exact edited text and nothing else"
 
@@ -137,9 +140,9 @@ rc="$(run_rc assert-rechecked 010)"
 # than the grep's — producing a failure whose message prints the very string it
 # claims is missing. rule-toggle-smoke.sh carries the same note.
 a="$(run assert-rechecked 010)"
-printf '%s' "$a" | grep -q 'OPEN' \
+grep -q 'OPEN' <<<"$a" \
   || fail "an open amendment must be named in the output, got: $a"
-printf '%s' "$a" | grep -q '010: amended plan' \
+grep -q '010: amended plan' <<<"$a" \
   || fail "the plan must be cited as 'NNN: Title' per the plan citation convention, got: $a"
 ok "a P2 capture with no re-check exits 39 and names the open amendment"
 
@@ -194,7 +197,7 @@ after="$(snapshot)"
 # first match and SIGPIPEs the writer, so the pipeline reports 141 even though
 # the string was found.
 a="$(run capture 012 1 p2 audit-genuine)"
-printf '%s' "$a" | grep -q 'rule amendment_repass: disabled (config)' \
+grep -q 'rule amendment_repass: disabled (config)' <<<"$a" \
   || fail "a disabled run must be legible as disabled (plan 045's mode line), got: $a"
 # And the assertion itself stands down: the un-re-checked P2 on 010's sibling
 # 011 (case 5) is still open, so this is a real test of the toggle and not a

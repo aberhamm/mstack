@@ -219,7 +219,7 @@ _resolve() {
   local arg="$1" root
   root="$(repo_root)"
   REL="$(_plan_relpath_ar "$arg")" || die "cannot resolve plan: $arg"
-  case "$REL" in /*) ABS="$REL" ;; *) ABS="$root/$REL" ;; esac
+  case "$REL" in /*|[A-Za-z]:[\\/]*) ABS="$REL" ;; *) ABS="$root/$REL" ;; esac
   [ -r "$ABS" ] || die "plan file not readable: $ABS"
   PID="$(_plan_id "$ABS")" || die "plan has no frontmatter id: $REL"
 }
