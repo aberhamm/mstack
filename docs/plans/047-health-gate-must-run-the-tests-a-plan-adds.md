@@ -1,7 +1,7 @@
 ---
 id: 047
 title: health gate must prove it runs the tests a plan adds
-status: pending
+status: in-progress
 blocked-by: []
 priority:
 goal: pipeline-hardening
