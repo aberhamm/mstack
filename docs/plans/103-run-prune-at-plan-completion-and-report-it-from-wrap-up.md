@@ -1,15 +1,17 @@
 ---
 id: 103
 title: Run prune at plan completion and report it from wrap-up
-status: blocked
+status: pending
 blocked-by: [102]
 priority:
 goal: prune-mstack-run-state
 allows-migrations: false
-needs-review: eng
+needs-review: none
 review-required: eng
 created: 2026-12-10
 qa: automated
+reviews:
+  - type=eng verdict=approved date=2026-12-11 by=mstack-review
 ---
 
 ## Plain-English Summary
@@ -18,21 +20,27 @@ qa: automated
 worktrees (prune.sh) gives a command that says what mstack left behind and
 what is safe to remove. Nobody will remember to run it. This plan runs it at
 the two moments where it matters: when a plan finishes, and when a session
-is wrapped up. Matthew sees one short line ("prune: 3 entries, 4.1 GB can go;
-run `prune.sh --apply` to remove them") instead of discovering a full disk
-weeks later. Whether that line also removes things on its own is his decision
-(Open Question 1); the default is that it only reports.
+is wrapped up. Matthew sees a short footer ("prune: 3 run-state entries,
+4.1 GB, and 1 worktree can go") and, when he is there, one question offering
+to remove them, instead of discovering a full disk
+weeks later. Nothing is ever removed without his yes; unattended runs only
+report (Open Questions, decided).
 
 It also fixes the reason the improvised folders exist: the worktree-cleanup
 step tells agents to save evidence "outside" a worktree before removing it
 but never says where, so every run invented its own folder name
 (`completed-worktree-state/`, `retained-worktree-evidence/`, `recovery-*`;
 see the Summary of plan 102). This plan names one location keyed by plan id,
-so prune can tie it to a finished plan.
+inside the plan's canonical evidence directory, so prune ties it to its plan
+and treats it as part of that plan's verification record (kept, per 102's
+`canonical-evidence` rule) instead of as an unknown folder.
 
 **What changes in the code:** mstack-run's completion step gains a
-report-only prune call after the completion tag, scoped to the repo, and
-prints its footer. The worktree-cleanup step names
+report-only prune call after the completion tag (a new step 9c, so the
+existing steps 10 and 11 keep their numbers), scoped to the repo, and prints
+its footer. When Matthew invoked the run himself, the end of the
+worktree-cleanup step (after this run's own worktrees are dealt with) offers
+the removal once. The worktree-cleanup step also names
 `.mstack/evidence/plan-<id>/worktree-<name>/` as the place to preserve ignored
 files. Wrap-up's ending prints the repo-wide prune footer. No change to the
 gates, the picker or the order of the completion steps.
@@ -41,27 +49,33 @@ gates, the picker or the order of the completion steps.
 "MStack Modifying MStack Runs Manually First", it runs in a scoped, manual
 `mstack-run` invocation (one plan, watched), and its smoke suites are run by
 hand afterwards. It must not be swept up by an unattended `/goal` batch.
-There is no characterization suite for Step 7a (086: complete-smoke
-characterizes Step 7a is `skipped`); the addition is placed after the tag so
-nothing before it moves, and the review should check that claim.
+086: complete-smoke characterizes Step 7a is `skipped`.
+`skills/mstack-run/scripts/test_paperclip_lifecycle_characterization.py`
+(`test_watched_success_archive_and_tag_order`) exercises the gate CLIs,
+archive commit and annotated tag in fixture order, but it hardcodes that
+order and never reads `SKILL.md`, so it cannot detect a reorder of the prose;
+this plan runs it before and after the edit as a regression check of the
+scripts only, and the textual `git diff` check in the first criterion is the
+guard for the prose. The addition is placed after the tag and after step 9b
+(the Paperclip `done` report, `skills/mstack-run/SKILL.md:1182`) so nothing
+before it moves.
 
 ## Open Questions For Matthew
 
 **Decided by Matthew (picker, 2026-12-10): "can it prompt the user".** Never
-apply silently. At completion, when a user is present (a watched or scoped
-run), print the footer and ask once whether to move the eligible entries to the
+apply silently. At completion, when a user is present (the user invoked
+`/mstack-run` directly; see Requirements), print the footer and ask once whether to move the eligible entries to the
 Trash; apply only on a yes. In an unattended run (`/goal`, loop), report only
 and leave the offer for wrap-up. Wrap-up asks the same question (the Q2
 default). Retention 14 days and Trash are inherited from 102.
 
-1. **Automatic `--apply` at completion?** Default: no, report only. Option:
-   apply only to run-state entries of the plan that just finished (its older
-   retries), never worktrees. Option: full apply.
-2. **Wrap-up offer.** Default: wrap-up prints the footer and, when anything
-   is eligible, adds one option to its existing findings question ("remove
-   N entries, X GB, via `prune.sh --apply`"). Option: print only.
-3. Inherited from 102: retention days, Trash vs delete vs archive. Answer
-   them there; this plan follows.
+1. **Automatic `--apply` at completion?** Decided: never automatic; offered
+   once when a user is present (see Requirements for how presence is
+   determined, which is still open for Matthew's confirmation).
+2. **Wrap-up offer.** Decided: wrap-up prints the footer and, when anything
+   is eligible, adds one option to its findings question.
+3. Inherited from 102: retention days, Trash vs delete vs archive: decided
+   there (14 days, Trash).
 
 ## Requirements
 
@@ -72,39 +86,95 @@ runs put preserved worktree files where prune can recognise them.
 **Acceptance criteria** (the autonomous worker treats these as the test
 oracle, so be specific):
 
-- [ ] In `skills/mstack-run/SKILL.md` Step 7a, a new step 10 follows step 9
-      (the annotated tag, `skills/mstack-run/SKILL.md:1170`) and the linear
-      order line (`skills/mstack-run/SKILL.md:911-918`) gains
-      `→ 10. prune report`. It runs
+- [ ] In `skills/mstack-run/SKILL.md` Step 7a, a new step `9c` follows
+      step 9b (`skills/mstack-run/SKILL.md:1182`, itself after the annotated
+      tag at `skills/mstack-run/SKILL.md:1170`) and precedes the existing
+      step 10 (manifest cleanup, `skills/mstack-run/SKILL.md:1194`); steps
+      10 and 11 keep their numbers, because step 9 refers to "step 11" by
+      number. The linear order line (`skills/mstack-run/SKILL.md:911-918`)
+      gains `→ 9c. prune report`. Step 9c runs
       `bash "$SKILL_DIR/scripts/prune.sh" --repo "$REPO_ROOT"` with no
-      `--apply` (unless Open Question 1 is answered otherwise), prints only
-      the footer, and a nonzero exit or missing script prints one
+      `--apply` and prints only the four footer lines (`grep '^total'`, the
+      per-class footer format 102 defines); a nonzero exit or missing script prints one
       `[mstack] prune report unavailable: <reason>` line and does not change
-      the plan's outcome. Steps 0-9 are textually unchanged (checked by a
-      `git diff` of that range in review).
+      the plan's outcome. Steps 0-9b and 10-11 are textually unchanged
+      (checked by a `git diff` of those ranges in review).
+- [ ] The removal offer is NOT in Step 7a: it is the last action of Step 7e
+      (`skills/mstack-run/SKILL.md:1330-1356`) on the success path, after
+      every iteration-owned worktree is accounted for, so prune never races
+      Step 7e's own preview/dependency checks on this run's worktree. It
+      re-runs the report with `--write-approval <mktemp file>`, asks once,
+      and on a yes runs `prune.sh --repo "$REPO_ROOT" --apply --paths-from
+      <that file>` (102's approval file carries a fingerprint per path, so
+      nothing that became eligible, or was replaced at the same path, after
+      the question is touched). It asks only when a user is
+      present: the run was invoked directly by the user (`/mstack-run`) in this
+      interactive session, NOT under `/goal` (scoped or not; the failed-plan
+      recovery flow starts a scoped `/goal`,
+      `skills/mstack-run/SKILL.md:1449-1451`), a loop, a worker or a headless
+      run; when in doubt it does not ask (same rule as the Paperclip offer,
+      `skills/mstack-run/SKILL.md:394-398`: "Workers, auto-init and headless
+      runs never prompt"). The question states both effects of `--apply`
+      from the per-class footer: N run-state entries (X GB) moved to the
+      Trash and M worktrees (Y GB) removed with `git worktree remove`.
+      `--apply` runs only on a yes. Unattended runs print nothing beyond the
+      9c footer.
 - [ ] Step 7e (`skills/mstack-run/SKILL.md:1330-1356`) replaces "preserved
       outside it" (`skills/mstack-run/SKILL.md:1340-1341`) with the exact
       path `.mstack/evidence/plan-${PLAN_ID}/worktree-<worktree-name>/`, the
       shape `prune.sh` parses as plan id `${PLAN_ID}`.
-- [ ] `skills/mstack-wrap-up/SKILL.md` "Git hygiene before the ending"
-      (`skills/mstack-wrap-up/SKILL.md:649`) or "Ending"
-      (`skills/mstack-wrap-up/SKILL.md:763`) prints the `prune.sh` footer for
-      the wrap-up's repo in terminal mode, and prints
-      `PRUNE=<path|none>` first, per the plan-045 rule that a component with
-      a fail-safe default says which mode it is in. Mid-session mode prints
-      nothing.
+- [ ] `skills/mstack-wrap-up/SKILL.md`, terminal mode only: the prune
+      report for the wrap-up's repo runs in "Merge and classify"
+      (`skills/mstack-wrap-up/SKILL.md:282`), i.e. BEFORE the findings
+      question (`skills/mstack-wrap-up/SKILL.md:560`), so that question can
+      carry the offer; the footer is printed again in "Ending"
+      (`skills/mstack-wrap-up/SKILL.md:763`). The helper is resolved in
+      "Resolve helpers" (`skills/mstack-wrap-up/SKILL.md:94`) with a
+      resolver whose checkout fallback is reachable:
+      `PRUNE_HELPER=""; d="$(skill_dir mstack-run)" && PRUNE_HELPER="$d/scripts/prune.sh"`,
+      then the `git rev-parse --show-toplevel` fallback when empty, then the
+      `-r` test (do not copy the `REVIEW_GATE` form at
+      `skills/mstack-wrap-up/SKILL.md:119-121`, whose fallback is unreachable
+      because a failed `skill_dir` still yields the nonempty
+      `/scripts/review-gate.sh`). `PRUNE=<path|none>` is printed with the
+      other helper lines (`skills/mstack-wrap-up/SKILL.md:124`), per the
+      plan-045 rule that a component with a fail-safe default says which mode
+      it is in. When the footer shows eligible entries, the removal is
+      offered as one finding (wording as in the Step 7e criterion, with the
+      same `--write-approval` / `--paths-from` pair) of the DELETION class:
+      it is acted on only when the user picks it by name, it is excluded
+      from `Apply all` exactly like a litter-deletion finding
+      (`skills/mstack-wrap-up/SKILL.md:579-592`), and with more than 4
+      findings it goes in the deletions-only multiSelect or `Pick` slot.
+      The wrap-up rule "Never delete anything the user did not
+      individually, explicitly approve ... always an exact `rm -- <path>`"
+      (`skills/mstack-wrap-up/SKILL.md:898-902`) gains one named exception
+      in the same edit: the prune finding, when picked by name, runs
+      `prune.sh --apply --paths-from` (Trash moves and `git worktree
+      remove`, which refuses dirty worktrees), and nothing else. When there
+      are no other findings, the offer is itself the single findings
+      question, so the 0-2 findings budget
+      (`skills/mstack-wrap-up/SKILL.md:562`) is never exceeded. In mid-session mode wrap-up does not run the prune report or make the
+      offer; only the `PRUNE=<path|none>` mode line (printed at the start of
+      every invocation, `skills/mstack-wrap-up/SKILL.md:96`) appears.
 - [ ] `skills/mstack-run/scripts/wrapup-ending-smoke.sh` gains a case that
-      greps `skills/mstack-wrap-up/SKILL.md` for the `PRUNE=` mode line and
-      the `prune.sh` call, and `prune-smoke.sh` (from 102) gains a case
-      proving `.mstack/evidence/plan-007/worktree-x/` groups under plan id 7.
+      greps `skills/mstack-wrap-up/SKILL.md` for the `PRUNE=` mode line,
+      the `prune.sh` call and `--paths-from`, and `prune-smoke.sh` (from 102) gains a case
+      proving that a fixture `<fixture>/.mstack/evidence/plan-007/` holding
+      `worktree-x/` (the shape the Step 7e criterion above defines, created
+      inside the smoke suite's `mktemp -d` fixture repo, never in this repo)
+      is reported as ONE entry, `keep canonical-evidence`, and `worktree-x`
+      never appears as its own entry.
 
 ## Design
 
 **Files expected to change:**
 
-- `skills/mstack-run/SKILL.md`: Step 7a step 10 and the order line; Step 7e
-  evidence location.
-- `skills/mstack-wrap-up/SKILL.md`: prune footer in the terminal ending.
+- `skills/mstack-run/SKILL.md`: Step 7a step 9c and the order line; Step 7e
+  evidence location and the attended removal offer.
+- `skills/mstack-wrap-up/SKILL.md`: `PRUNE_HELPER` resolution, the report
+  before the findings question, the offer as a deletion-class finding, the
+  named exception in the deletion rule, and the footer in the ending.
 - `skills/mstack-run/scripts/wrapup-ending-smoke.sh`: one case.
 - `skills/mstack-run/scripts/prune-smoke.sh`: one case.
 
@@ -112,6 +182,12 @@ oracle, so be specific):
 done. A report that runs after it cannot block or alter completion, and the
 just-finished plan's own evidence is younger than the retention age, so it
 is never eligible: the report at completion shows older plans' leftovers.
+
+**Why the offer waits for Step 7e.** Step 9c runs before Step 7e (worktree
+cleanup), so this iteration's own worktree can already be listed as `prune`
+there. Step 7e checks things prune cannot see (previews, configured
+dependencies, harness ownership), so the offer that can act sits at the end
+of Step 7e and 9c only reports.
 
 **Out of scope:** changing `prune.sh` rules; a multi-repo sweep; the weekly
 report-only LaunchAgent across `~/dev`, which belongs in the homelab repo
@@ -121,7 +197,9 @@ report-only LaunchAgent across `~/dev`, which belongs in the homelab repo
 
 1. Add the `prune-smoke.sh` and `wrapup-ending-smoke.sh` cases; confirm they
    fail.
-2. Edit Step 7a (step 10 and the order line) and Step 7e in
+2. Run `python3 -m unittest discover -s skills/mstack-run/scripts -p 'test_paperclip_lifecycle_characterization.py'`
+   before editing and record the result. Edit Step 7a (step 9c and the
+   order line) and Step 7e (evidence path and the closing offer) in
    `skills/mstack-run/SKILL.md`.
 3. Edit `skills/mstack-wrap-up/SKILL.md`.
 4. Run all smoke suites in `AGENTS.md`, then, in a separate invocation after
@@ -133,7 +211,9 @@ Checks:
 
 - [cmd] `bash skills/mstack-run/scripts/prune-smoke.sh`
 - [cmd] `bash skills/mstack-run/scripts/wrapup-ending-smoke.sh`
+- [cmd] `python3 -m unittest discover -s skills/mstack-run/scripts -p 'test_paperclip_lifecycle_characterization.py'`
 - [assert] `grep -n 'prune.sh' skills/mstack-run/SKILL.md` contains `prune.sh" --repo`
+- [assert] `grep -n 'prune report' skills/mstack-run/SKILL.md` contains `9c. prune report`
 - [assert] `grep -n 'worktree-<worktree-name>' skills/mstack-run/SKILL.md` contains `.mstack/evidence/plan-`
-- [assert] `grep -n 'PRUNE=' skills/mstack-wrap-up/SKILL.md` contains `PRUNE=<path|none>`
+- [assert] `grep -n 'PRUNE=' skills/mstack-wrap-up/SKILL.md` contains `PRUNE=<path`
 - [manual] Scoped manual `mstack-run 103` per AGENTS.md; suites re-run by hand after the commit.
