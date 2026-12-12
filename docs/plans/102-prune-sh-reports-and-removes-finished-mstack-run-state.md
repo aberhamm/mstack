@@ -1,12 +1,12 @@
 ---
 id: 102
 title: Report and optionally remove finished mstack run state and integrated worktrees (prune.sh)
-status: in-progress
+status: blocked
 blocked-by: []
 priority:
 goal: prune-mstack-run-state
 allows-migrations: false
-needs-review: none
+needs-review: eng
 review-required: eng
 review: adversarial
 tui-fixture: n/a  # reads only tmux's pane_current_path (a directory) to detect live use; never scrapes pane content
