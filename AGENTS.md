@@ -132,6 +132,10 @@ A health gate that did not run is not a gate that passed.
 2. Detection covers the whole repo surface, tracked AND untracked (`ls-files` plus `ls-files --others --exclude-standard`); no depth cap, no count cap.
 3. The orchestrator parses the result and does not trust it: `result-gate.sh assert-health-result` (exit 30) at Step 7a rejects a missing/unparseable `HEALTH_VERDICT` or non-numeric `HEALTH_COMPOSITE`.
 
+A gate whose selector excludes the code under test did not pass.
+`health-reach.sh reach` (plan 047): `UNREACHABLE` blocks (exit 34);
+`PENDING` and `UNKNOWN` are reported without blocking.
+
 Full text: [`docs/rules/health-gate-never-silently-no-ops.md`](docs/rules/health-gate-never-silently-no-ops.md). Read when changing health-gate detection, verdicts or `result-gate.sh`.
 
 **Zero-tools policy: BLOCK UNLESS DECLARED.** Zero tools across ALL categories

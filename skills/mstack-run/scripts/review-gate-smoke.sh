@@ -295,8 +295,25 @@ write_baseline
 
 write_baseline
 ( cd "$TMP" && git add -A && git commit -q -m "reset baseline" --allow-empty )
+
+# Missing baseline must fail even with no plan-attributable changes.
+(
+  cd "$TMP"
+  run_rc "$EXIT_GATE_WORK_UNCOMMITTED" "assert-work-committed rejects a missing baseline" \
+    assert-work-committed 950
+  printf '\n.mstack/\n' >> .git/info/exclude
+  mkdir -p .mstack
+  : > .mstack/pre-dirty-950.txt
+  run_rc 0 "assert-work-committed accepts a clean tree with a baseline" assert-work-committed 950
+  touch 'uncommitted work.txt'
+  run_rc "$EXIT_GATE_WORK_UNCOMMITTED" "assert-work-committed rejects plan-attributable dirt" \
+    assert-work-committed 950
+  rm 'uncommitted work.txt'
+)
+
 # Strip records, then re-record via the script; assert it reads back cleared.
 grep -v -e 'type=eng' -e 'type=code' -e '^reviews:' "$PLAN" > "$PLAN.tmp" && mv "$PLAN.tmp" "$PLAN"
+( cd "$TMP" && run_rc 0 "assert-committed exempts dirty plans with no recorded verdict" assert-committed 950 )
 ( cd "$TMP" && bash "$RG" record 950 eng approved smoke >/dev/null )
 ( cd "$TMP" && run_rc 0 "recorded eng reads back cleared" cleared 950 eng )
 # Idempotent update: record code pass, eng still cleared, code cleared.
@@ -306,6 +323,17 @@ grep -v -e 'type=eng' -e 'type=code' -e '^reviews:' "$PLAN" > "$PLAN.tmp" && mv 
 # Overwrite eng with a failing verdict => no longer cleared (fail closed).
 ( cd "$TMP" && bash "$RG" record 950 eng changes-requested smoke >/dev/null )
 ( cd "$TMP" && run_rc "$EXIT_GATE_NOT_COMPLETABLE" "eng downgraded record no longer cleared" cleared 950 eng )
+( cd "$TMP" && run_rc "$EXIT_GATE_NOT_COMMITTED" "assert-committed rejects a dirty recorded verdict" assert-committed 950 )
+
+# The live plan template permits a leading HTML comment before frontmatter.
+cp "$FIX/authored-plan.md" "$TMP/docs/plans/comment-preamble.md"
+(
+  cd "$TMP"
+  run_rc 0 "record accepts a plan with a template comment preamble" \
+    record docs/plans/comment-preamble.md eng approved smoke
+  run_rc 0 "record beneath a template comment reads back cleared" \
+    cleared docs/plans/comment-preamble.md eng
+)
 
 # by= injection guard: a `by` carrying a space, newline, or second key=value
 # token is rejected nonzero and the plan file is left byte-identical.
@@ -446,5 +474,46 @@ rc=$?
 set -e
 [ "$rc" -eq 0 ] || fail "thin template: exit $rc, expected 0 (n<3 guard must force authored, never scaffold)"
 ok "too-few-sentinels template falls open to authored (exit 0)"
+
+# Collect these failures so a single run against the old gate exposes each
+# broken path, without skipping the characterization checks above.
+FAILURES=0
+for shape in unclosed missing; do
+  if [ "$shape" = unclosed ]; then
+    printf '%s\n' '---' 'title: Unclosed frontmatter' > "$TMP/docs/plans/malformed.md"
+  else
+    printf '%s\n' '# No frontmatter' '' '---' 'Body between horizontal rules' '---' \
+      > "$TMP/docs/plans/malformed.md"
+  fi
+  cp "$TMP/docs/plans/malformed.md" "$TMP/malformed.before"
+  rc=0
+  ( cd "$TMP" && bash "$RG" record docs/plans/malformed.md eng approved smoke ) \
+    > "$TMP/stdout" 2> "$TMP/stderr" || rc=$?
+  if [ "$rc" -ne 0 ] && grep -q '^error: record: failed to rewrite ' "$TMP/stderr" \
+    && cmp -s "$TMP/docs/plans/malformed.md" "$TMP/malformed.before" \
+    && ! grep -q '^recorded:' "$TMP/stdout"; then
+    ok "record rejects $shape frontmatter without mutating the plan or claiming success"
+  else
+    printf '[review-gate-smoke] FAIL: record with %s frontmatter (exit %s)\n' "$shape" "$rc" >&2
+    cat "$TMP/stdout" "$TMP/stderr" >&2
+    FAILURES=$((FAILURES + 1))
+  fi
+done
+
+for subcommand in required cleared assert-completable; do
+  args=("$subcommand" 999999)
+  [ "$subcommand" != cleared ] || args+=(eng)
+  rc=0
+  ( cd "$TMP" && bash "$RG" "${args[@]}" ) > "$TMP/stdout" 2> "$TMP/stderr" || rc=$?
+  if [ "$rc" -eq 1 ] && [ ! -s "$TMP/stdout" ] \
+    && [ "$(cat "$TMP/stderr")" = 'error: cannot resolve plan: 999999' ]; then
+    ok "$subcommand rejects an unresolvable plan before dispatch (exit $rc)"
+  else
+    printf '[review-gate-smoke] FAIL: %s unresolvable plan (exit %s)\n' "$subcommand" "$rc" >&2
+    cat "$TMP/stdout" "$TMP/stderr" >&2
+    FAILURES=$((FAILURES + 1))
+  fi
+done
+[ "$FAILURES" -eq 0 ] || exit 1
 
 echo "[review-gate-smoke] all $(wc -l < "$COUNTER" | tr -d ' ') checks passed"

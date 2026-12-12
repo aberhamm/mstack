@@ -36,3 +36,11 @@ follow, and the third is the one that actually enforces anything:
    the LLM is the same material that already failed. The prose branch in
    `references/subagent-prompt.md` is the honest-path layer; this parse is the
    enforcement.
+
+Plan 047 extends the rule to selectors: a gate whose selector excludes the
+code under test is not a gate that passed. Plan-doctor runs `health-reach.sh
+reach` to enumerate the configured runner's selected tests without running the
+suite. A proven exclusion (`UNREACHABLE`) names the file and selector and
+blocks with exit `34`. An uncreated file (`PENDING`) or an unsupported or
+failed enumeration (`UNKNOWN`) is reported without blocking and is not
+evidence that the gate would run that test.

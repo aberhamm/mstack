@@ -639,7 +639,18 @@ EOF
   blockfile="$(mktemp "${TMPDIR:-/tmp}/review-gate-blk-XXXXXX")"
   printf '%s' "$block" > "$blockfile"
   if awk -v bf="$blockfile" '
-    BEGIN { fm=0; inr=0; printed=0 }
+    BEGIN { fm=0; inr=0; printed=0; comment=0 }
+    # Allow the plan template preamble, not body text before a thematic break.
+    fm==0 && comment {
+      if ($0 ~ /^---[[:space:]]*$/) exit 3
+      if ($0 ~ /-->[[:space:]]*$/) comment=0
+      print; next
+    }
+    fm==0 && /^[[:space:]]*<!--/ {
+      if ($0 !~ /-->[[:space:]]*$/) comment=1
+      print; next
+    }
+    fm==0 && $0 !~ /^---[[:space:]]*$/ && $0 !~ /^[[:space:]]*$/ { exit 3 }
     {
       if ($0 ~ /^---[[:space:]]*$/) {
         fm++
@@ -659,6 +670,7 @@ EOF
       }
       print
     }
+    END { if (!printed) exit 3 }
   ' "$abs" > "$tmp"; then
     mv "$tmp" "$abs"
   else
@@ -666,6 +678,9 @@ EOF
     die "record: failed to rewrite $rel"
   fi
   rm -f "$blockfile"
+  # Read the full stream so pipefail can catch a parser error after a match.
+  review_entries "$abs" | grep -Fx -- "$new_entry" >/dev/null \
+    || die "record: verify-after-write failed"
   echo "recorded: $type=$verdict on $rel"
 }
 
@@ -1164,16 +1179,19 @@ cmd_hook_pre_push() {
 
 main() {
   local cmd="${1:-}"
+  local target
   [ -n "$cmd" ] || usage
   shift
   case "$cmd" in
     required)
       [ $# -ge 1 ] || usage "required <plan>"
-      cmd_required "$(_read_target "$1")"
+      target="$(_read_target "$1")" || exit 1
+      cmd_required "$target"
       ;;
     cleared)
       [ $# -ge 2 ] || usage "cleared <plan> <type>"
-      if _type_cleared "$(_read_target "$1")" "$2"; then
+      target="$(_read_target "$1")" || exit 1
+      if _type_cleared "$target" "$2"; then
         echo "cleared: $2"
       else
         echo "not cleared: $2" >&2
@@ -1182,7 +1200,8 @@ main() {
       ;;
     assert-completable)
       [ $# -ge 1 ] || usage "assert-completable <plan>"
-      cmd_assert_completable "$(_read_target "$1")"
+      target="$(_read_target "$1")" || exit 1
+      cmd_assert_completable "$target"
       ;;
     assert-no-downgrade)
       [ $# -ge 1 ] || usage "assert-no-downgrade <plan>"
