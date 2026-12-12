@@ -1,19 +1,19 @@
 ---
 id: 102
 title: Report and optionally remove finished mstack run state and integrated worktrees (prune.sh)
-status: blocked
+status: pending
 blocked-by: []
 priority:
 goal: prune-mstack-run-state
 allows-migrations: false
-needs-review: eng
+needs-review: none
 review-required: eng
 review: adversarial
 tui-fixture: n/a  # reads only tmux's pane_current_path (a directory) to detect live use; never scrapes pane content
 created: 2026-12-10
 qa: automated
 reviews:
-  - type=eng verdict=approved date=2026-12-11 by=mstack-review
+  - type=eng verdict=approved date=2026-12-12 by=plan-eng-review
 ---
 
 ## Plain-English Summary
@@ -255,10 +255,11 @@ oracle, so be specific):
       entry (`reviews/`, `handoffs/`, `checkpoints/`, `stashed/`,
       `amendments/`, the config file, `health-history.jsonl`, and anything
       unknown) never appears in the output, in either mode. In particular
-      `.mstack/execution-manifest.json` (mstack's live goal manifest,
-      `MANIFEST_FILE` at `skills/mstack-run/scripts/lib.sh:797`, deleted only
-      by mstack-run Step 7a step 10 at `skills/mstack-run/SKILL.md:1194`) is
-      a file and is never listed. Only `evidence/plan-NNN` is written by
+      mstack's live goal manifest (`MANIFEST_FILE` at `skills/mstack-run/scripts/lib.sh:797`, deleted only
+      by mstack-run Step 7a step 10 at `skills/mstack-run/SKILL.md:1194`; it
+      normally absent from this checkout, but the anomaly path keeps it for
+      debugging, `skills/mstack-run/SKILL.md:1301`) is a top-level file and
+      is never listed. Only `evidence/plan-NNN` is written by
       mstack (`skills/mstack-run/references/verification-spec.md:31`); the
       other names exist only in other repos and were measured read-only on
       2026-12-10 at `/Users/matthew/dev/expense-sharing-app/.mstack/completed-worktree-state/`,
@@ -273,14 +274,15 @@ oracle, so be specific):
       `cleanup-20261021-diagnosis-01a155e5`) is reported `keep` with reason
       `no-plan-id` and its size, and is never eligible for `--apply`.
 - [ ] Text vs media. Every regular file inside a run-state entry (or the
-      entry itself, when the entry is a file) is TEXT when its name is
-      `summary.md` (any size; the verification record,
-      `skills/mstack-run/references/verification-spec.md:110`), or when its
-      extension, case-insensitive, is one of `.md` `.txt` `.json` `.log` AND
+      entry itself, when the entry is a file) is TEXT when its basename is exactly the basename of
+      the verification record `.mstack/evidence/plan-<id>/summary.md`
+      (`skills/mstack-run/references/verification-spec.md:110`), in any
+      directory of any run-state entry and of any size, or when its
+      extension, case-insensitive, is one of `md`, `txt`, `json`, `log` AND
       its `du -k` size is under 1024 KB. Every other regular file is MEDIA.
       Symlinks and other non-regular files are never moved (they count as
       text). The extension list and the 1024 KB limit are one array and one
-      constant at the top of `prune.sh`. Text is never removed by any mode or
+      constant (`PRUNE_TEXT_MAX_KB=1024`) at the top of `prune.sh`. Text is never removed by any mode or
       flag; only media is. A plan's text survives every `--apply`.
 - [ ] A run-state entry is `prune` only when ALL hold, and otherwise `keep`
       with the first failing reason: (1) its plan id resolves to exactly one
@@ -300,7 +302,8 @@ oracle, so be specific):
       `eligible`; one selected by the budget rule is `prune` with reason
       `over-budget`. There is no `newest-for-plan` and no
       `canonical-evidence` reason: `evidence/plan-<id>` is judged like every
-      other entry, and its `summary.md` stays because it is text.
+      other entry, and its `.mstack/evidence/plan-<id>/summary.md` stays
+      because it is text.
 - [ ] Completion ranking. A plan's completion time is the tagger date of the
       `mstack/plan-<id>-done` tag that satisfied rule (2) (the older one when
       both the padded and unpadded tag do), read with `git for-each-ref
@@ -330,10 +333,14 @@ oracle, so be specific):
       `locked`); its directory exists (reason `missing`; prune never runs
       `git worktree prune`); HEAD is an ancestor of the integration ref
       (reason `not-integrated`); `git --no-optional-locks status
-      --porcelain` is empty (reason `dirty`); every entry of
-      `git --no-optional-locks status --porcelain --ignored` matches the
-      regenerable list in Design (reason `ignored-content:<first path>`; an
-      ignored `.mstack/` inside the worktree always fails this); no process
+      --porcelain --untracked-files=all` is empty (reason `dirty`); every
+      entry of `git --no-optional-locks status --porcelain --ignored
+      --untracked-files=all` matches the
+      regenerable list in Design (reason `ignored-content:<first path>`,
+      where the path is cut to its first segment plus `/` when Git lists a
+      file deeper than that, so an ignored file anywhere under the
+      worktree's `.mstack/` reports `ignored-content:.mstack/`; an ignored `.mstack/` inside the worktree
+      always fails this); no process
       has its working directory inside it, no tmux pane on any tmux server
       has its working path inside it, and no installed skill resolves inside
       it (reason `in-use`). Installed skills are the primary checkout's
@@ -344,17 +351,30 @@ oracle, so be specific):
       each skill directory `setup` recognises (`is_skill_dir`,
       `setup:84-92`: `~/.config/skillshare/skills`, `~/.agents/skills`,
       `~/.codex/skills`, `~/.claude/skills`, `~/.copilot/skills`,
-      `~/.cursor/skills`, `~/.gemini/skills`), plus `$MSTACK_SKILL_DIR` when
-      set (`setup:95`); each target is resolved with `pwd -P` before the
+      `~/.cursor/skills`, `~/.gemini/skills`), the primary checkout's own
+      repo-local skill roots that the shipped hook also loads from
+      (`<primary>/.github/skills`, `<primary>/.agents/skills`,
+      `<primary>/.claude/skills`, `<primary>/.cursor/skills`,
+      `<primary>/.gemini/skills`; `skills/mstack-run/hooks/pre-commit:59-60`)
+      and the same five roots inside every OTHER registered worktree (the
+      hook resolves them from whichever checkout it runs in,
+      `skills/mstack-run/hooks/pre-commit:52`),
+      plus `$MSTACK_SKILL_DIR` when set (`setup:95`). For every root, the
+      root itself is tested too (a root that is itself a symlink, such as a
+      sibling's `.github/skills` linked into the candidate, counts), not only
+      its children; each target is resolved with `pwd -P` before the
       inside-the-worktree test. Honest residual: a skill linked into a custom
       `MSTACK_SKILL_DIR` that is not set when prune runs is invisible to this
       probe (`mstack.skillDir` does not help there: `setup:193` always sets
       it to the source checkout's own `skills/`, never to the install
       target).
-- [ ] The liveness probes fail closed: if `lsof` is missing or exits with an
-      error other than "nothing found", or any live tmux server's
-      `list-panes -a` fails, every worktree is `keep` with reason
-      `liveness-unknown`. The smoke suite stubs `lsof` and `tmux` through a
+- [ ] The liveness probes fail closed: if `lsof` is missing, exits above 1,
+      or exits 1 with anything on stderr (partial output after a permission
+      error is not "nothing found"), or any tmux socket's `list-panes -a`
+      fails, or `tmux -S <socket> info` fails with anything other than the
+      no-server / connection-refused message of a stale socket, every
+      worktree is `keep` with reason `liveness-unknown`. Only a socket
+      proven stale is skipped. The smoke suite stubs `lsof` and `tmux` through a
       `PATH` directory, points `TMUX_TMPDIR` and `HOME` at fixture
       directories, and never talks to a real tmux server.
 - [ ] Report format: one line per entry,
@@ -379,7 +399,8 @@ oracle, so be specific):
       entry, media and budget figures use the same block arithmetic.
 - [ ] Large-folder flag (report only): every scanned run-state entry or
       worktree, whether `prune` or `keep`, whose size is over `--large-mb`
-      (default 10240, i.e. 10 GB; `0` disables) gets one extra line
+      (default 10240, i.e. 10 GB; `0` disables; size here is always the
+      whole entry, media and text, even on a `prune` line) gets one extra line
       `large\t<run-state|worktree>\t<bytes>\t<path>\tover-<N>MB` right after
       its entry line (and `"large": true` in `--json`). It is never a reason:
       it does not change `action`, never makes an entry eligible, and is
@@ -391,6 +412,10 @@ oracle, so be specific):
       asks them to look at.
 - [ ] `--apply` re-checks every `prune` entry immediately before acting and
       skips any that no longer qualifies (reason `changed-since-report`).
+      The budget selection is global, so it is never re-derived per entry:
+      `--apply` takes the `over-budget` set from its own fresh `prune_scan`,
+      and the per-entry re-check of an `over-budget` entry re-tests rules
+      (1)-(4) and its fingerprint only.
       `--write-approval FILE` (report mode) writes one line per `prune`
       entry, `<path>\t<fingerprint>`, where the fingerprint is the HEAD
       commit for a worktree and
@@ -410,8 +435,22 @@ oracle, so be specific):
       file's path relative to the entry; text files, symlinks and the
       directories themselves stay in place (emptied directories are left,
       not removed). An entry that is itself a media file moves as that one
-      file. It skips run-state entries with reason `no-trash` when the trash
-      directory does not exist. It removes
+      file. Immediately before each move it resolves the file's parent with
+      `pwd -P` and moves it only if that lies inside `pwd -P` of
+      `<repo>/.mstack/`; the scan never follows symlinks (`find -P`, a
+      symlinked directory is never descended), so a parent swapped for a
+      symlink between scan and act is skipped `changed-since-report`, never
+      followed out of `.mstack/`. Honest residual: a parent swapped in the
+      instant between that check and the `mv` is not caught (shell has no
+      `openat`); prune runs as the repo's owner on the owner's own files, so
+      this is a race with the owner's own processes, not a security
+      boundary. It skips run-state entries with reason
+      `no-trash` when the trash directory does not exist. Honest residual:
+      the fingerprint is a change detector, not an identity proof; a worktree
+      recreated at the same path and HEAD, or replacement media with the
+      same bytes, count and newest mtime, passes it. Every rule is still
+      re-checked at act time, so such an entry is moved only if it is itself
+      eligible. It removes
       worktrees with `git -C <primary> worktree remove <path>`, the path as
       the only argument after `remove`, and never passes `--force`, `-f`, or
       `--unlock`. It prints one line per action
@@ -438,7 +477,9 @@ oracle, so be specific):
 
 **Files expected to change:**
 
-- `skills/mstack-run/scripts/prune.sh` (new, 100755): the command. It reads
+- `skills/mstack-run/scripts/prune.sh` (new, 100755): the command, including
+  the functions `prune_scan` and `prune_check_entry`, the `--json` key
+  `text_bytes` and the `PRUNE_TEXT_MAX_KB` constant. It reads
   the standard tmux variable `TMUX_TMPDIR` (socket directory) and
   `MSTACK_TRASH_DIR`, and exposes the test hooks `PRUNE_TEST_BEFORE_ACT` and
   `PRUNE_TEST_BUDGET_BYTES`.
@@ -496,7 +537,9 @@ starts with `<path>/`. tmux: cctrl runs sessions on a second server
 default-server probe alone misses them. Enumerate every socket in
 `${TMUX_TMPDIR:-/tmp}/tmux-$(id -u)/` and, for each, run
 `tmux -S <socket> list-panes -a -F '#{pane_current_path}'`; a socket whose
-`tmux -S <socket> info` reports no server is stale and skipped, not an error.
+`tmux -S <socket> info` fails with the no-server / connection-refused message
+is stale and skipped; any other failure is `liveness-unknown` (acceptance
+criterion).
 No cctrl-specific probe: the socket sweep plus the cwd probe cover cctrl
 sessions without coupling mstack to cctrl's config. Installed skills: see
 the acceptance criterion; a worktree that a skill symlink or
@@ -576,7 +619,7 @@ skips are expected there. No NAS or archive destination exists (D2).
 Checks:
 
 - [cmd] `bash -n skills/mstack-run/scripts/prune.sh skills/mstack-run/scripts/prune-smoke.sh`
-- [cmd] `shellcheck skills/mstack-run/scripts/prune.sh skills/mstack-run/scripts/prune-smoke.sh`
+- [cmd] `shellcheck skills/mstack-run/scripts/*.sh`
 - [cmd] `bash skills/mstack-run/scripts/prune-smoke.sh`
 - [cmd] `bash skills/mstack-run/scripts/script-mode-smoke.sh`
 - [assert] `git ls-files -s skills/mstack-run/scripts/prune.sh` contains `100755`
@@ -635,18 +678,34 @@ files (so the `du -k` rounding cannot hide them).
     to 1, both are `prune over-budget`, the protected plans 6-8 and every
     `text-only`, `plan-not-done` and `no-plan-id` entry are unchanged, and
     the line ends `over`; with `--budget-gb 0` both stay `keep recent` and
-    the line ends `off`.
+    the line ends `off`. Then, on a FRESH copy of that fixture, write a `--write-approval`
+    file from a budget-1 report of that same copy and run `--apply
+    --paths-from` it, budget still 1: both
+    `over-budget` entries' media move (the act-time re-check skips rule (5)
+    for them, so a correct budget selection is never rejected as
+    `changed-since-report`); and on a second fresh copy, with the approval
+    file written at budget 1 and the budget raised to `TOTAL` before the
+    `--apply` (so the fresh scan no longer selects them), both print
+    `changed-since-report` and nothing moves.
 13. Footer shape: `grep -c '^total'` is 4, exactly one `text` line and one
     `budget` line follow, and the `total` byte sums equal the sums of their
     entry lines.
 14. Worktree with HEAD in `main`, clean, only `node_modules/` ignored:
     `prune eligible`; with an ignored `.mstack/evidence/x`:
     `keep ignored-content:.mstack/`.
-15. Worktree dirty (untracked file): `keep dirty`; HEAD not in `main`:
+15. Worktree dirty (untracked file): `keep dirty`, also with
+    `git config status.showUntrackedFiles no` set in the fixture repo (and
+    an ignored `.mstack/` is still reported `ignored-content:.mstack/`); HEAD not in `main`:
     `keep not-integrated`; `git worktree lock`: `keep locked`; directory
     deleted: `keep missing`.
 16. Stub `lsof` reporting a cwd inside the worktree: `keep in-use`; stub
-    `lsof` exiting 2: every worktree `keep liveness-unknown`; stub `tmux`
+    `lsof` exiting 2, or exiting 1 with a permission error on stderr: every
+    worktree `keep liveness-unknown`; a stub `tmux` whose `info` fails with
+    an error other than no-server: every worktree `keep liveness-unknown`;
+    a symlink in the fixture primary's `.claude/skills`, or in a second
+    registered worktree's `.claude/skills`, or a second worktree's whole
+    `.github/skills` directory being a symlink, resolving into the worktree:
+    `keep in-use`; stub `tmux`
     with two sockets in the fixture `TMUX_TMPDIR`, a pane on the second one
     inside the worktree: `keep in-use`; a symlink in the fixture
     `$HOME/.claude/skills` resolving into the worktree: `keep in-use`; a
@@ -672,8 +731,24 @@ files (so the `du -k` rounding cannot hide them).
     approved entry before `--apply` (once with a fresh mtime, so it now
     fails `recent`; once back-dated to 21 days, so it is still eligible but
     its fingerprint's media bytes and count differ): both times it prints
-    `changed-since-report` and nothing in it moves.
+    `changed-since-report` and nothing in it moves. Swap an eligible
+    entry's subdirectory for a symlink to a directory outside `.mstack/`
+    through `PRUNE_TEST_BEFORE_ACT`: the move is skipped
+    `changed-since-report` and the outside directory is byte-identical.
 22. `--json` lines parse with `jq -c .` and carry all eight keys.
 23. `--large-mb 1` with a 2 MB `keep` entry and a 2 MB `prune` entry: each
     gets a `large` line after its entry line, both actions are unchanged,
     the footer is unchanged, and `--large-mb 0` prints no `large` line.
+
+## GSTACK REVIEW REPORT
+
+| Review | Trigger | Why | Runs | Status | Findings |
+|--------|---------|-----|------|--------|----------|
+| Eng Review | `/plan-eng-review` | Architecture & tests (required) | 1 (2026-12-12, post-amendment) | CLEAR (PLAN) | 1 issue (test gap, folded), 0 critical gaps; Codex re-passes of rounds 7-9 found 9 more, all folded (rounds 9-10) |
+| Codex Review | `codex exec` premise audit | Independent 2nd opinion | 1 | folded | 5 findings, 5 folded (amendment round 7) |
+
+- **CODEX:** repo-local skill roots added to the in-use probe; `--untracked-files=all` on both status calls; liveness fails closed on partial `lsof` output and non-stale tmux errors; act-time containment check against symlink swaps; manifest can outlive a goal on the anomaly path; fingerprint documented as a change detector, not identity.
+- **CROSS-MODEL:** no overlap; Claude's one finding (over-budget entries under `--apply` were untested, so a re-check that applied rule (5) would silently reject every budget selection) is independent of Codex's five.
+- **VERDICT:** ENG CLEARED — ready to implement.
+
+NO UNRESOLVED DECISIONS
