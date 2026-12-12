@@ -6,7 +6,7 @@ blocked-by: [102]
 priority:
 goal: prune-mstack-run-state
 allows-migrations: false
-needs-review: none
+needs-review: eng
 review-required: eng
 created: 2026-12-10
 qa: automated
@@ -31,9 +31,11 @@ step tells agents to save evidence "outside" a worktree before removing it
 but never says where, so every run invented its own folder name
 (`completed-worktree-state/`, `retained-worktree-evidence/`, `recovery-*`;
 see the Summary of plan 102). This plan names one location keyed by plan id,
-inside the plan's canonical evidence directory, so prune ties it to its plan
-and treats it as part of that plan's verification record (kept, per 102's
-`canonical-evidence` rule) instead of as an unknown folder.
+inside the plan's evidence directory, so prune ties it to its plan and
+judges it with that plan's evidence (its text kept forever, its media
+removable once the plan is done, integrated and past retention or the size
+budget, per 102's amended rules) instead of as an unknown `no-plan-id`
+folder that is never cleaned.
 
 **What changes in the code:** mstack-run's completion step gains a
 report-only prune call after the completion tag (a new step 9c, so the
@@ -74,8 +76,11 @@ default). Retention 14 days and Trash are inherited from 102.
    determined, which is still open for Matthew's confirmation).
 2. **Wrap-up offer.** Decided: wrap-up prints the footer and, when anything
    is eligible, adds one option to its findings question.
-3. Inherited from 102: retention days, Trash vs delete vs archive: decided
-   there (14 days, Trash).
+3. Inherited from 102: retention days, Trash vs delete vs archive, size
+   budget: decided there (14 days, Trash, no NAS archive; text kept forever,
+   media removable; `.mstack/` budget 5 GB, oldest done plans first, last 3
+   done plans kept whole; amended 2026-12-12). This plan passes no
+   `--days`, `--budget-gb` or `--keep-plans`, so 102's defaults apply.
 
 ## Requirements
 
@@ -94,8 +99,9 @@ oracle, so be specific):
       number. The linear order line (`skills/mstack-run/SKILL.md:911-918`)
       gains `→ 9c. prune report`. Step 9c runs
       `bash "$SKILL_DIR/scripts/prune.sh" --repo "$REPO_ROOT"` with no
-      `--apply` and prints only the four footer lines (`grep '^total'`, the
-      per-class footer format 102 defines); a nonzero exit or missing script prints one
+      `--apply` and prints only the four `total` footer lines and the
+      `budget` line (`grep -E '^(total|budget)'`, the footer format 102
+      defines); a nonzero exit or missing script prints one
       `[mstack] prune report unavailable: <reason>` line and does not change
       the plan's outcome. Steps 0-9b and 10-11 are textually unchanged
       (checked by a `git diff` of those ranges in review).
@@ -115,8 +121,9 @@ oracle, so be specific):
       run; when in doubt it does not ask (same rule as the Paperclip offer,
       `skills/mstack-run/SKILL.md:394-398`: "Workers, auto-init and headless
       runs never prompt"). The question states both effects of `--apply`
-      from the per-class footer: N run-state entries (X GB) moved to the
-      Trash and M worktrees (Y GB) removed with `git worktree remove`.
+      from the per-class footer: the media files of N run-state entries
+      (X GB; their text stays) moved to the Trash and M worktrees (Y GB)
+      removed with `git worktree remove`.
       `--apply` runs only on a yes. Unattended runs print nothing beyond the
       9c footer.
 - [ ] Step 7e (`skills/mstack-run/SKILL.md:1330-1356`) replaces "preserved
@@ -163,8 +170,12 @@ oracle, so be specific):
       proving that a fixture `<fixture>/.mstack/evidence/plan-007/` holding
       `worktree-x/` (the shape the Step 7e criterion above defines, created
       inside the smoke suite's `mktemp -d` fixture repo, never in this repo)
-      is reported as ONE entry, `keep canonical-evidence`, and `worktree-x`
-      never appears as its own entry.
+      is reported as ONE entry and `worktree-x` never appears as its own
+      entry; with plan 7 done, tagged, integrated, outside `--keep-plans`
+      and older than `--days`, that one line is `prune eligible`, its bytes
+      count a 2 MB media file inside `worktree-x/`, and `--apply` (fixture
+      `MSTACK_TRASH_DIR`) moves that file while `plan-007/summary.md` and a
+      small `worktree-x/notes.txt` stay in place.
 
 ## Design
 
