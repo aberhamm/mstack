@@ -1,7 +1,7 @@
 ---
 id: 102
 title: Report and optionally remove finished mstack run state and integrated worktrees (prune.sh)
-status: pending
+status: in-progress
 blocked-by: []
 priority:
 goal: prune-mstack-run-state
