@@ -6,7 +6,7 @@ blocked-by: [054]
 priority: 22
 goal: audit-remediation-roadmap
 allows-migrations: false
-needs-review: none
+needs-review: eng
 created: 2026-07-30
 qa: automated
 ---
