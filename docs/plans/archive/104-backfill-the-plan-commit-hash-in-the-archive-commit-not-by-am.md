@@ -314,3 +314,5 @@ lifecycle tests 7/7 in both). The independent reviewer found one low issue
 - `skills/mstack-run/references/review-spec.md` (modified)
 - `skills/mstack-run/scripts/test_paperclip_lifecycle_characterization.py` (modified)
 - `skills/mstack-run/scripts/waiver-smoke.sh` (modified)
+
+**Commit:** `5dd7028` - `fix(mstack-run): record the plan commit hash in the archive commit, not by amending`
