@@ -422,8 +422,7 @@ archive_dir() {
 
 # Normalize a plan ID: strip leading zeros (008 -> 8, 0 -> 0).
 # Note: pick-next.sh, status.sh, and manifest.sh each carry their own copy of
-# this (pre-existing duplication, out of scope for this change); this copy is
-# what the plan-ref helpers below use.
+# these (pre-existing duplication, out of scope for this change).
 normalize_id() {
   local raw="$1"
   local n="$raw"
@@ -434,27 +433,74 @@ normalize_id() {
   echo "$n"
 }
 
+# Internal: emit path, id, lowercase slug and lowercase title per plan.
+# With a ref, the first row has an empty path and the lowercase ref in id's slot.
+_plan_index() {
+  local pdir="$1" f
+  shift
+  local files=()
+  for f in "$pdir"/*.md "$pdir"/archive/*.md; do
+    [ -f "$f" ] && files+=("$f")
+  done
+  [ "${#files[@]}" -gt 0 ] || return 0
+
+  # Match fm_get's first fence pair and first occurrence of each key.
+  # Emit at file boundaries so an unterminated frontmatter block still counts.
+  MSTACK_INDEX_REF="${1-}" awk '
+    BEGIN {
+      OFS = "\037"
+      if (ENVIRON["MSTACK_INDEX_REF"] != "") print "", tolower(ENVIRON["MSTACK_INDEX_REF"])
+    }
+    function emit() {
+      if (id == "") return
+      slug = path
+      sub(/^.*\//, "", slug)
+      sub(/\.md$/, "", slug)
+      sub(/^[^-]*-/, "", slug)
+      print path, id, tolower(slug), tolower(title)
+    }
+    FNR == 1 {
+      if (NR > 1) emit()
+      path = FILENAME
+      id = title = ""
+      fm = seen_id = seen_title = 0
+    }
+    fm == 2 { next }
+    /^---[[:space:]]*$/ { fm++; next }
+    fm == 1 && !seen_id && /^id:/ {
+      sub(/^id:[[:space:]]*/, "")
+      sub(/[[:space:]]+$/, "")
+      id = $0
+      seen_id = 1
+      next
+    }
+    fm == 1 && !seen_title && /^title:/ {
+      sub(/^title:[[:space:]]*/, "")
+      sub(/[[:space:]]+$/, "")
+      title = $0
+      seen_title = 1
+    }
+    END { emit() }
+  ' "${files[@]}" </dev/null 2>/dev/null
+}
+
 # plan_file_for_id <id>: print the repo-relative path of the plan whose
 # frontmatter id: matches the normalized ID. Searches the plans dir and its
 # archive/ subdirectory. Returns nonzero when no plan matches.
 plan_file_for_id() {
-  local id="$1"
-  local pdir root id_num
+  local id_num="$1" pdir f fid_num
+  repo_root >/dev/null || return 1
   pdir="$(plans_dir)" || return 1
-  root="$(repo_root)"
-  id_num="$(normalize_id "$id")"
+  while [ "${id_num#0}" != "$id_num" ]; do id_num="${id_num#0}"; done
+  id_num="${id_num:-0}"
 
-  local f fid fid_num
-  for f in "$pdir"/*.md "$pdir"/archive/*.md; do
-    [ -f "$f" ] || continue
-    fid="$(fm_get "$f" id 2>/dev/null || true)"
-    [ -n "$fid" ] || continue
-    fid_num="$(normalize_id "$fid")"
-    if [ "$fid_num" = "$id_num" ]; then
-      echo "${f#"$root"/}"
+  while IFS=$'\037' read -r f fid_num _; do
+    while [ "${fid_num#0}" != "$fid_num" ]; do fid_num="${fid_num#0}"; done
+    if [ "${fid_num:-0}" = "$id_num" ]; then
+      echo "${f#"$_MSTACK_REPO_ROOT"/}"
       return 0
     fi
-  done
+  done < <(_plan_index "$pdir")
   return 1
 }
 
@@ -507,7 +553,7 @@ _plan_ref_status() {
 _ref_whole_token_match() {
   local needle="$1" haystack="$2"
   local padded
-  padded=" $(echo "$haystack" | tr '-' ' ') "
+  padded=" ${haystack//-/ } "
   case "$padded" in
     *" $needle "*) return 0 ;;
     *) return 1 ;;
@@ -541,14 +587,16 @@ _ref_whole_token_match() {
 resolve_plan_ref() {
   local ref="$1"
   [ -n "$ref" ] || return "$EXIT_REF_NOT_FOUND"
+  repo_root >/dev/null || return "$EXIT_REF_NOT_FOUND"
 
   # 1. Numeric ID: exact match.
   case "$ref" in
     *[!0-9]*) ;;
     *)
-      local f
+      local f id_num="$ref"
       if f="$(plan_file_for_id "$ref")"; then
-        echo "$(normalize_id "$ref") $(_plan_ref_status "$f")"
+        while [ "${id_num#0}" != "$id_num" ]; do id_num="${id_num#0}"; done
+        echo "${id_num:-0} $(_plan_ref_status "$f")"
         return 0
       fi
       return "$EXIT_REF_NOT_FOUND"
@@ -556,39 +604,31 @@ resolve_plan_ref() {
   esac
 
   # 2/3. Name fragment: exact slug/title match, else unique whole-token match.
-  local pdir
+  local pdir ref_lc="" exact_list="" token_list="" exact_count=0 token_count=0
+  local f fid slug_lc title_lc
   pdir="$(plans_dir)" || return "$EXIT_REF_NOT_FOUND"
-  local ref_lc
-  ref_lc="$(echo "$ref" | tr '[:upper:]' '[:lower:]')"
-
-  local exact_list="" token_list=""
-  local f fid base slug title slug_lc title_lc
-  for f in "$pdir"/*.md "$pdir"/archive/*.md; do
-    [ -f "$f" ] || continue
-    fid="$(fm_get "$f" id 2>/dev/null || true)"
-    [ -n "$fid" ] || continue
-
-    base="$(basename "$f" .md)"
-    slug="${base#*-}"
-    title="$(fm_get "$f" title 2>/dev/null || true)"
-    slug_lc="$(echo "$slug" | tr '[:upper:]' '[:lower:]')"
-    title_lc="$(echo "$title" | tr '[:upper:]' '[:lower:]')"
-
+  while IFS=$'\037' read -r f fid slug_lc title_lc; do
+    if [ -z "$f" ]; then
+      ref_lc="$fid"
+      continue
+    fi
     if [ "$slug_lc" = "$ref_lc" ] || [ "$title_lc" = "$ref_lc" ]; then
       printf -v exact_list '%s%s %s\n' "$exact_list" "$fid" "$f"
+      exact_count=$((exact_count + 1))
       continue
     fi
 
     if _ref_whole_token_match "$ref_lc" "$slug_lc" || _ref_whole_token_match "$ref_lc" "$title_lc"; then
       printf -v token_list '%s%s %s\n' "$token_list" "$fid" "$f"
+      token_count=$((token_count + 1))
     fi
-  done
+  done < <(_plan_index "$pdir" "$ref")
 
-  local chosen="$exact_list"
-  [ -n "$chosen" ] || chosen="$token_list"
-
-  local match_count
-  match_count="$(printf '%s' "$chosen" | grep -c . || true)"
+  local chosen="$exact_list" match_count="$exact_count"
+  if [ "$match_count" -eq 0 ]; then
+    chosen="$token_list"
+    match_count="$token_count"
+  fi
 
   if [ "$match_count" -eq 0 ]; then
     return "$EXIT_REF_NOT_FOUND"
@@ -605,10 +645,11 @@ resolve_plan_ref() {
 
   # Exactly one match.
   local sole_line sole_fid sole_f
-  sole_line="$(printf '%s' "$chosen" | head -1)"
+  sole_line="${chosen%$'\n'}"
   sole_fid="${sole_line%% *}"
   sole_f="${sole_line#* }"
-  echo "$(normalize_id "$sole_fid") $(_plan_ref_status "$sole_f")"
+  while [ "${sole_fid#0}" != "$sole_fid" ]; do sole_fid="${sole_fid#0}"; done
+  echo "${sole_fid:-0} $(_plan_ref_status "$sole_f")"
   return 0
 }
 

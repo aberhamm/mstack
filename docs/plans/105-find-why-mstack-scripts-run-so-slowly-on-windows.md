@@ -1,7 +1,7 @@
 ---
 id: 105
 title: find why mstack scripts run so slowly on Windows
-status: in-progress
+status: done
 blocked-by: []
 priority:
 goal: find-why-mstack-scripts-run-so-slowly-on-windows
@@ -9,6 +9,9 @@ allows-migrations: false
 needs-review: none
 review-required: eng
 created: 2026-12-13
+completed: 2026-12-13
+reviewed: false
+qa: automated
 reviews:
   - type=eng verdict=approved date=2026-12-13 by=plan-eng-review
 ---
@@ -273,3 +276,48 @@ Checks:
   pre-commit hook phase timings on the Windows laptop, recorded in
   Implementation Notes and the Windows note. Not a gate: timings depend on
   the machine and its load.
+
+## Implementation Notes
+
+`plan_file_for_id` and `resolve_plan_ref` now make one POSIX awk pass over
+all plans per lookup (`_plan_index`, `\037`-separated records, active before
+archive, process-substitution loops, `repo_root` cache primed in the current
+shell, lowercasing in the same awk via `ENVIRON`). `plan-ref-smoke.sh` gained
+launch-count fixtures (exactly one `awk`, at most one `git`, the same total at
+5 and 60 plans) and the edge cases from Task 4; they also pass under WSL
+`/usr/bin/mawk`. Standard code review: 2 medium findings, 1 fixed (fork-bench
+runs from any directory and keeps command stderr out of timing output), 1
+noted (the commit-time slot, filled below). Health gate PASS 7.0/10;
+verification 8/8.
+
+**Measurements (Windows laptop, 2026-12-13):**
+
+- `fork-bench.sh 20`, Git Bash vs WSL-native (copy under Linux `/tmp`),
+  ms per operation: `x=$(true)` 54.6 / 0.85; `/usr/bin/true` 126.5 / 1.55;
+  `awk` over one plan 223.8 / 3.15; `git rev-parse HEAD` 170.9 / 3.65.
+- `time bash skills/mstack-run/scripts/review-gate.sh required 047` in Git
+  Bash: 47.0 s before, 2.95 s after (both print `eng`).
+- Cause: per-process launch cost on the Windows/MSYS launch path (the gap
+  persists with a builtin subshell and an external `true`, so it is not plan
+  parsing or Git work). The measurements do not distinguish MSYS fork
+  emulation from endpoint inspection; no antivirus exclusion was available to
+  compare, and none was created.
+- Pre-commit hook phases, measured separately before the lookup change:
+  `wsl.exe -e true` 0.605 s; snapshot `git clone` 38.0 s; index copy 0.19 s;
+  working-tree `tar` copy 5.06 s; `repo-smoke.sh` run directly in the
+  snapshot 89.2 s (all suites passed). Sum 133.1 s, dominated by the suite and
+  the clone.
+- Hook wall time inside the implementation commit (`time git commit`, after
+  the lookup change): 81.4 s real, all smoke suites passed.
+- Follow-up candidates (out of scope): `_type_cleared` still runs command
+  substitutions per review record; unprimed `$(repo_root)` calls outside the
+  two hot functions can still launch `git`.
+
+**Files changed:**
+
+- `skills/mstack-run/scripts/lib.sh` (modified)
+- `skills/mstack-run/scripts/plan-ref-smoke.sh` (modified)
+- `docs/rules/development-commands-detail.md` (modified)
+- `skills/mstack-run/scripts/fork-bench.sh` (created)
+
+**Commit:** `4f14761` — `perf(mstack-run): one awk pass per plan lookup; measure Windows launch cost`

@@ -49,11 +49,47 @@ The hook invokes the runner natively on Unix. From Git Bash, the hook takes a
 temporary WSL-native snapshot of the checkout's working tree and runs the suite
 there. The 300 s deadline includes the copy, and the hook removes the snapshot
 even on timeout. Metadata changes add `--metadata`, which also requires Ruby
-in the runner's environment. Inside `git commit` on Windows the suite has
-measured two to three times slower than the same snapshot run started
-directly (232 s versus 84 s, and one commit hit the 300 s deadline). A retry
-of a timed-out commit has passed; time a direct run before treating a timeout
-as a real regression.
+in the runner's environment.
+
+On the Windows laptop, `bash skills/mstack-run/scripts/fork-bench.sh 20`
+measured these average **per-launch** costs, in milliseconds. The WSL run
+used the same command in a copy under WSL `/tmp`, not `/mnt/c`.
+
+| Operation | Git Bash | WSL |
+| --- | ---: | ---: |
+| Bash `x=$(true)` | 54.600 | 0.850 |
+| `/usr/bin/true` | 126.500 | 1.550 |
+| `awk` over one plan | 223.800 | 3.150 |
+| `git rev-parse HEAD` | 170.850 | 3.650 |
+
+`time bash skills/mstack-run/scripts/review-gate.sh required 047` in Git
+Bash fell from **47.005 s to 2.952 s** after replacing the per-plan lookups
+with one `awk` run per lookup. The builtin substitution and external
+`true` comparisons rule out plan parsing and Git work as explanations for
+the per-launch gap. The extra cost is on the Windows/MSYS process-launch
+path; the cause within that path was not determined. The measurements do
+not distinguish MSYS fork emulation from endpoint inspection. No confirmed
+antivirus exclusion was available for comparison, and none was created.
+
+The hook timings measured a different path. `time wsl.exe -e true` took
+**0.605 s**. In WSL, with `root` set to the Windows checkout under `/mnt/c`
+and `snap` set to a fresh directory under `/tmp`, the phases were:
+
+| Phase (seconds) | Command (`time` around each) |
+| --- | --- |
+| Clone (37.998) | `git clone -q --no-checkout --no-hardlinks -c core.hooksPath=/dev/null -- "$root" "$snap"` |
+| Index copy (0.186) | `git -C "$root" ls-files -s -z \| git -C "$snap" update-index -z --index-info` |
+| Working-tree copy (5.064) | From `$root`: `git ls-files -z --deduplicate -co --exclude-standard \| while IFS= read -r -d '' path; do if [[ -e "$path" \|\| -L "$path" ]]; then printf '%s\0' "$path"; fi; done \| tar --create --no-recursion --null --files-from=- \| tar --extract --directory="$snap"` |
+| Direct smoke (89.232, all suites passed) | From `$snap`: `bash skills/mstack-run/scripts/repo-smoke.sh` |
+
+The separately timed phases total **133.085 s**, led by the direct suite
+and the clone. They were measured before the lookup optimization. They show
+the cost of preparing the WSL snapshot, but do not explain an entire earlier
+232 s hook run or the reported 300 s timeout. Compare against a fresh hook
+measurement, not the Git Bash per-launch figures above.
+
+Hook wall time inside `git commit` (plan 105's implementation commit, after
+the lookup optimization, `time git commit`): **81.4 s**, all suites passed.
 
 **Do not run `./setup` merely to sync the hook** (or for any routine purpose).
 From a development checkout it now links into the configured Skillshare source,

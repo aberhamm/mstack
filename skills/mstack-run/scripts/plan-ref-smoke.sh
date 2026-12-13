@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 # Smoke test for the plan-reference resolver library in lib.sh (mstack plan
 # 031). Exercises plan_title, plan_label, and resolve_plan_ref against this
-# repo's own plans (docs/plans/ + docs/plans/archive/) — no fixture repo
-# needed since the assertions are about known, stable plan IDs/titles.
+# repo's own plans as well as isolated fixtures for parser and launch bounds.
 #
 # Usage: bash skills/mstack-run/scripts/plan-ref-smoke.sh
 
@@ -62,5 +61,126 @@ out="$(resolve_plan_ref 03)" || fail "resolve_plan_ref 03 errored"
 id_field="${out%% *}"
 [ "$id_field" = "3" ] || fail "resolve_plan_ref 03 -> '$out' (id field '$id_field', expected 3 via numeric-ID normalization, not a 031/032/033 substring match)"
 echo "[plan-ref-smoke] resolve_plan_ref 03 -> $out (bare-ID normalization, not a substring match on 031/032/033)"
+
+(
+  fixture="$(mktemp -d "${TMPDIR:-/tmp}/plan-ref-fixture-XXXXXX")"
+  trap 'rm -rf -- "$fixture"' EXIT
+  pdir=docs/plans
+  mkdir -p "$fixture/$pdir/archive" "$fixture/shims"
+  cd "$fixture"
+  git init -q
+  launches="$fixture/launches"
+
+  for tool in awk git tr basename head grep; do
+    real="$(command -v "$tool")"
+    # A POSIX shebang avoids /usr/bin/env launching another process per call.
+    printf '#!/bin/sh\nprintf "%%s\\n" %s >> "%s"\nexec "%s" "$@"\n' \
+      "$tool" "$launches" "$real" >"shims/$tool"
+    chmod +x "shims/$tool"
+  done
+  export PATH="$fixture/shims:$PATH"
+
+  write_plan() { printf '%s\n' --- "id: $2" "title: $3" --- >"$1"; }
+
+  check_lookup() {
+    local expected_rc="$1" expected_out="$2" rc=0
+    shift 2
+    : >"$launches"
+    # The parent sourced lib.sh and resolved real repo plans above.
+    ( _MSTACK_REPO_ROOT=""; "$@" ) >"$fixture/out" 2>"$fixture/err" || rc=$?
+    [ "$rc" -eq "$expected_rc" ] || fail "$* exited $rc, expected $expected_rc"
+    local out
+    out="$(<"$fixture/out")"
+    [ "$out" = "$expected_out" ] || fail "$* -> '$out', expected '$expected_out'"
+  }
+
+  count_launches() {
+    local wanted="$1" tool
+    launch_count=0 awk_count=0 git_count=0
+    while IFS= read -r tool; do
+      launch_count=$((launch_count + 1))
+      case "$tool" in
+        awk) awk_count=$((awk_count + 1)) ;;
+        git) git_count=$((git_count + 1)) ;;
+      esac
+    done <"$launches"
+    [ "$awk_count" -eq "$wanted" ] && [ "$git_count" -le 1 ] ||
+      fail "expected $wanted awk and at most 1 git, got $awk_count awk and $git_count git"
+    [ ! -s "$fixture/err" ] || fail "unexpected lookup stderr: $(<"$fixture/err")"
+  }
+
+  for ((i=55; i<59; i++)); do write_plan "$pdir/$i-plan.md" "$i" "Plan $i"; done
+  write_plan "$pdir/059-distinct.md" 059 'Distinct marker'
+  for ((i=100; i<155; i++)); do write_plan "$pdir/$i-extra.md" "$i" "Plan $i"; done
+  for size in 60 5; do
+    check_lookup 0 "$pdir/059-distinct.md" plan_file_for_id 59
+    count_launches 1; numeric="$launch_count"
+    check_lookup 1 '' plan_file_for_id 999
+    count_launches 1; missing="$launch_count"
+    check_lookup 0 '59 active' resolve_plan_ref MARKER
+    count_launches 1; unique="$launch_count"
+    check_lookup 0 '59 active' resolve_plan_ref 059
+    count_launches 1; numeric_ref="$launch_count"
+    check_lookup "$EXIT_REF_NOT_FOUND" '' resolve_plan_ref 0999
+    count_launches 1; missing_ref="$launch_count"
+    check_lookup "$EXIT_REF_NOT_FOUND" '' resolve_plan_ref unknown
+    count_launches 1; missing_name="$launch_count"
+
+    counts="$numeric $missing $unique $numeric_ref $missing_ref $missing_name"
+    if [ "$size" -eq 60 ]; then
+      large_counts="$counts"
+      rm -- "$pdir"/*-extra.md
+    else
+      [ "$counts" = "$large_counts" ] || fail "launch counts changed: 60 plans ($large_counts), 5 plans ($counts)"
+    fi
+  done
+
+  printf 'id: 60\ntitle: Not frontmatter\n' >"$pdir/060-bare.md"
+  printf '%s\n' --- 'id: ' 'id: 61' 'title: Empty ID' --- >"$pdir/061-no-id.md"
+  printf '%s\n' --- 'id: 0062' 'title: ' 'title: Wrong title' --- >"$pdir/062-empty-title.md"
+  printf '%s\r\n' --- 'id: 063  ' 'title: CRLF title  ' --- >"$pdir/063-crlf.md"
+  printf '%s\n' --- 'id: 0064' 'title: Not closed' >"$pdir/064-open.md"
+  printf '%s\n' --- 'title: Body fences' --- '' --- 'id: 65' --- >"$pdir/065-body-fences.md"
+  : >"$pdir/066-empty.md"
+  write_plan "$pdir/archive/059-duplicate.md" 059 'Duplicate archived'
+  write_plan "$pdir/archive/007-archived.md" 007 'Archived only'
+  write_plan "$pdir/000-zero.md" 000 Zero
+  write_plan "$pdir/custom.md" 'custom' 'Literal \t ref'
+  write_plan "$pdir/070-key.md" 070 'Exact slug'
+  write_plan "$pdir/071-key-part.md" 071 'Exact title'
+  write_plan "$pdir/072-other.md" 072 'Part and title'
+
+  for id in 60 61 65 66; do check_lookup 1 '' plan_file_for_id "$id"; done
+  check_lookup 0 'empty title' plan_title 62
+  check_lookup 0 '62 active' resolve_plan_ref EMPTY-TITLE
+  check_lookup 0 '63 active' resolve_plan_ref 'crlf title'
+  check_lookup 0 '064: Not closed' plan_label 64
+  check_lookup 0 "$pdir/059-distinct.md" plan_file_for_id 59
+  check_lookup 0 '59 active' resolve_plan_ref 0059
+  check_lookup 0 '7 archived' resolve_plan_ref 007
+  check_lookup 0 '0 active' resolve_plan_ref 000
+  check_lookup 0 "$pdir/custom.md" plan_file_for_id custom
+  check_lookup 0 'custom active' resolve_plan_ref 'LITERAL \T REF'
+  check_lookup 0 '70 active' resolve_plan_ref KEY
+  check_lookup 0 '71 active' resolve_plan_ref 'exact title'
+  check_lookup "$EXIT_REF_AMBIGUOUS" '' resolve_plan_ref part
+  printf '%s\n' "resolve_plan_ref: ambiguous ref 'part' matches multiple plans:" \
+    '071: Exact title' '072: Part and title' >"$fixture/expected-err"
+  cmp -s "$fixture/expected-err" "$fixture/err" || fail "ambiguous stderr differs: $(<"$fixture/err")"
+
+  rm -- "$pdir"/archive/*.md
+  rmdir "$pdir/archive"
+  for wanted in 1 0; do
+    printf '%s\n' 'next ref' | (
+      check_lookup 1 '' plan_file_for_id 999
+      count_launches "$wanted"
+      check_lookup "$EXIT_REF_NOT_FOUND" '' resolve_plan_ref unknown
+      count_launches "$wanted"
+      IFS= read -r remaining && [ "$remaining" = 'next ref' ] || fail 'lookup consumed stdin'
+    )
+    if [ "$wanted" -eq 1 ]; then rm -- "$pdir"/*.md; fi
+  done
+  echo '[plan-ref-smoke] fixture behavior and launch bounds passed'
+)
 
 echo "[plan-ref-smoke] ok"
