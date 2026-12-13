@@ -1,7 +1,7 @@
 ---
 id: 104
 title: backfill the plan commit hash in the archive commit, not by amending
-status: in-progress
+status: done
 blocked-by: []
 priority:
 goal: backfill-the-plan-commit-hash-in-the-archive-commit-not-by-am
@@ -290,3 +290,27 @@ step 8  WORK_LINE = git log -1 --format='`%h` - `%s`' -- "$NEXT"
         git commit "chore: archive plan N (done)"   <- hook: done-transition, rename
 step 9  git tag -a mstack/plan-N-done
 ```
+
+## Implementation Notes
+
+Step 7a no longer amends. The work commit is final; step 8 reads its hash by
+plan path (`git log -1 -- "$NEXT"`), moves the plan into `archive/`, appends
+the `**Commit:**` line if absent, and commits both in the archive commit, so
+a fresh shell or a later unrelated commit cannot change the recorded hash.
+The hard rule now forbids every amend. Step 6b's recovery text says what to
+do when the plan file itself is stray: re-run step 5 with every missing
+declared path, never commit the plan alone. `waiver-smoke.sh` and the
+lifecycle characterization test cover the new flow. A separate commit
+repairs the 36 archived plans whose recorded hash was the pre-amend commit
+(including plan 108); every archived hash now resolves to an ancestor of
+HEAD. Health gate PASS 7.0; 5/5 verification checks passed (full waiver
+smoke 69/69 in the hook's WSL snapshot, section 7 natively in Git Bash,
+lifecycle tests 7/7 in both). The independent reviewer found one low issue
+(the 6b recovery contradiction above), fixed before commit.
+
+- `CHANGELOG.md` (modified)
+- `docs/rules/completion-requires-work-committed.md` (modified)
+- `skills/mstack-run/SKILL.md` (modified)
+- `skills/mstack-run/references/review-spec.md` (modified)
+- `skills/mstack-run/scripts/test_paperclip_lifecycle_characterization.py` (modified)
+- `skills/mstack-run/scripts/waiver-smoke.sh` (modified)

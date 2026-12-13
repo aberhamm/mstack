@@ -339,6 +339,19 @@ if ( cd "$H" && git commit -q -m "archive and edit waiver" ) >/dev/null 2>&1; th
 fi
 ok "hook rejects an archive rename that also edits a waiver entry"
 in_repo "$H" git reset -q --hard
+
+ARCHIVED=docs/plans/archive/001-fixture.md
+work_line="$(in_repo "$H" git log -1 --format="\`%h\` - \`%s\`" -- "$PLAN")" || fail "read work commit"
+mkdir -p "$H/docs/plans/archive"
+in_repo "$H" git mv "$PLAN" "$ARCHIVED" || fail "move waived plan"
+printf '\n**Commit:** %s\n' "$work_line" >> "$H/$ARCHIVED" || fail "append work commit reference"
+in_repo "$H" git add "$ARCHIVED" || fail "stage archived plan"
+if ! out="$(in_repo "$H" git commit -q -m 'chore(plan 001): archive with Commit line' 2>&1)"; then
+  fail "hook rejected an archive rename with a Commit line: $out"
+fi
+ok "hook accepts an archive rename that appends the work commit reference"
+in_repo "$H" git reset -q --hard HEAD^ || fail "restore unarchived fixture"
+
 mkdir -p "$H/docs/plans/archive"
 in_repo "$H" git mv "$PLAN" docs/plans/archive/001-fixture.md
 ( cd "$H" && git commit -q -m "chore(plan 001): archive" ) >/dev/null 2>&1 || fail "hook rejected the archive commit of a waived done plan"

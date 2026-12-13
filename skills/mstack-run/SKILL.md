@@ -72,10 +72,7 @@ done
   categories, 9 total), abandon the iteration and rollback (Step 7). Never
   commit broken code to `main`.
 - **Never `--no-verify`, `--no-gpg-sign`, or any commit/push escape hatch.**
-- **Never rebase, and never amend a PRIOR commit.** Each iteration is a
-  single forward commit. The one sanctioned exception is Step 7a step 6's
-  hash-backfill `git commit --amend --no-edit` of the commit this same
-  iteration just created — nothing else may be amended.
+- **Never rebase or amend any commit.** Each iteration makes forward commits only.
 - **Never delete a plan file.** Set `status: failed` instead.
 - **Never implement a plan in the parent context.** Steps 4-6 always run
   inside a delegated implementation agent (Step 3d). The parent orchestrates
@@ -911,17 +908,14 @@ the end, with commits in between):**
 **0. `assert-health-result` (043)** → 1. `assert-completable` (036) →
 2. `assert-no-downgrade` (036) →
 3. frontmatter `status: done` write → 4. append Implementation Notes →
-5. stage `MODIFIED + CREATED + DELETED` and commit (step 5) →
-6. backfill-hash `git commit --amend` (step 6, re-touches `$NEXT`) →
+5. stage `MODIFIED + CREATED + DELETED` and make the work commit →
 **6b. `assert-work-committed` (039)** → 7. print the `└─ Committed:` line →
-8. archive `git mv "$NEXT" archive/` and its commit (transiently dirties,
-then re-cleans the tree) → 9. tag.
+8. move the plan, append the work commit reference, and commit the archive →
+9. tag the archive commit.
 
-Placing 039's `assert-work-committed` **after the amend and before the archive
-`git mv`** means it inspects exactly the post-work committed state: the declared
-work is already in the commit, and the archive commit that follows re-cleans the
-tree before the tag, so the (optional, best-effort) pre-push dirty-tree tag
-guard still sees a clean tree.
+The work-committed check runs after the work commit and before the archive
+move. It verifies the declared work is committed; the archive commit then
+returns the tree to its checked state before tagging.
 
 **Commit-on-completion rule (orchestrator-facing, not convention):** the
 completing orchestrator MUST commit all declared work product
@@ -992,7 +986,7 @@ paths and do **not** auto-`git add` them (that would be the forbidden
    idiom as Step 3b/the JIT seam re-check above (not a Step 7b failure — the
    plan isn't broken, a review is just outstanding, so never set
    `status: failed`):
-   1. Do not append Implementation Notes, do not run the Step 5/6 commit,
+   1. Do not append Implementation Notes, do not run the Step 5 commit,
       do not archive, and do not create the `mstack/plan-${PLAN_ID}-done` tag.
    2. Extract every still-open type from the command's stderr (one
       `not completable: review '<type>' has no passing record` line per
@@ -1090,15 +1084,12 @@ paths and do **not** auto-`git add` them (that would be the forbidden
 
    - `path/to/modified.ts` (modified)
    - `path/to/created.ts` (created)
-
-   **Commit:** `<commit hash first 7 chars>` — `<commit message first line>`
    ```
 
    The SUMMARY comes from the subagent's `---MSTACK-RESULT---` block.
    List every file from MODIFIED (labeled "modified"), CREATED
-   (labeled "created"), and DELETED (labeled "deleted"). The commit hash line
-   is filled in after step 5 below — write a placeholder, then update it after
-   committing.
+   (labeled "created"), and DELETED (labeled "deleted"). Step 8 appends the
+   `**Commit:**` line in the archive commit.
 
    When the verdict was `PASS-WAIVED`, add a line
    `**Health waived:** <HEALTH_WAIVED>` (e.g. `lint:blanket, shell:baseline-delta`)
@@ -1127,25 +1118,15 @@ paths and do **not** auto-`git add` them (that would be the forbidden
    Scope: most-affected package. Example:
    `fix(lookbook-api): only mark scraped items 'ready' when usable`
 
-6. Backfill the commit hash into the plan's Implementation Notes section.
-   Replace the placeholder with the actual short hash and message:
-   ```bash
-   COMMIT_HASH=$(git rev-parse --short HEAD)
-   COMMIT_MSG=$(git log -1 --format=%s)
-   ```
-   Update the `**Commit:**` line in `$NEXT`, then amend the commit:
-   ```bash
-   git add "$NEXT"
-   git commit --amend --no-edit
-   ```
+6. The work commit is final; step 8 records its hash.
 
-6b. **Work-committed check (fail closed, plan 039) — after the amend, before
-   the archive `git mv`.** The declared work is now committed; verify the tree
+6b. **Work-committed check (fail closed, plan 039), after the work commit and
+   before the archive move.** The declared work is now committed; verify the tree
    carries no plan-attributable dirt beyond the plan-start baseline:
    ```bash
    bash "$SKILL_DIR/scripts/review-gate.sh" assert-work-committed "$NEXT"
    ```
-   - Exit `0` → proceed to step 7 (print) and step 8 (archive/tag).
+   - Exit `0` → proceed to step 7 (print), step 8 (archive), and step 9 (tag).
    - Nonzero (`EXIT_GATE_WORK_UNCOMMITTED`, 28) → the command printed the stray
      plan-attributable paths. **HALT completion:** do NOT auto-`git add` them
      (the forbidden `git add .` sweep would commit undeclared build junk), do
@@ -1153,16 +1134,34 @@ paths and do **not** auto-`git add` them (that would be the forbidden
      work product is incompletely committed — the plan is not done. Report the
      stray paths to the user so the missing edits can be added to the subagent's
      MODIFIED/CREATED/DELETED lists (or committed deliberately) and the plan
-     re-run. A dirty plan-attributable tree fails the plan; a missing baseline
-     file fails closed the same way (cannot verify ⇒ not completable). This is
-     the honest-path enforcement of the commit-on-completion rule stated at the
-     top of Step 7a.
+     re-run. If `$NEXT` itself is stray, step 5 omitted the plan: re-run step 5
+     so the plan file and every other missing declared path go into one
+     commit; do not commit `$NEXT` alone. If `$NEXT` was already committed in
+     step 5, leave it untouched in a separate recovery commit so step 8 still
+     finds the work commit. After the check passes, run all of step 8,
+     including the append. A dirty plan-attributable tree fails the plan; a
+     missing baseline file fails closed the same way (cannot verify ⇒ not
+     completable).
 
 7. Print: `[mstack] └─ Committed: <commit message first line>`
 
-8. Archive: `mkdir -p "$(dirname "$NEXT")/archive"` then
-   `git mv "$NEXT" "$(dirname "$NEXT")/archive/"` and
-   `git commit -m "chore: archive plan ${PLAN_ID} (done)"`.
+8. Archive the plan and append its work commit reference in the same commit.
+   Read by plan path so a fresh shell or an unrelated later commit does not
+   change the reference. If the archive commit is rejected, fix the cause and
+   rerun this step with the same `$NEXT`; do not tag until it succeeds.
+   ```bash
+   WORK_LINE="$(git log -1 --format='`%h` - `%s`' -- "$NEXT")" || exit 1
+   [ -n "$WORK_LINE" ] || exit 1
+   ARCHIVED="$(dirname "$NEXT")/archive/$(basename "$NEXT")"
+   if [ -f "$NEXT" ]; then
+     mkdir -p "$(dirname "$ARCHIVED")" && git mv -- "$NEXT" "$ARCHIVED" || exit 1
+   fi
+   [ -f "$ARCHIVED" ] || exit 1
+   if ! grep -q '^\*\*Commit:\*\*' "$ARCHIVED"; then
+     printf '\n**Commit:** %s\n' "$WORK_LINE" >> "$ARCHIVED" || exit 1
+   fi
+   git add -- "$ARCHIVED" && git commit -m "chore: archive plan ${PLAN_ID} (done)"
+   ```
    Scripts scan `archive/` so blocked-by resolution still works.
 
 9. Tag, ANNOTATED — the `-a -m` is load-bearing, do not "simplify" it away:

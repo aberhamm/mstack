@@ -7,11 +7,13 @@ transport only. No Paperclip runtime or network is needed.
 """
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import unittest
 
 SCRIPTS = Path(__file__).resolve().parent
+BASH = shutil.which('bash')
 
 
 class LifecycleCharacterization(unittest.TestCase):
@@ -73,8 +75,8 @@ created: 2026-10-07
     def git(self, *args, check=True):
         return self.run_cmd(['git', *args], check=check)
     def gate(self, script, operation, *args, check=True):
-        relative = [str(arg.relative_to(self.repo)) if isinstance(arg, Path) else str(arg) for arg in args]
-        return self.run_cmd(['bash', str(SCRIPTS/script), operation, *relative], check=check)
+        relative = [arg.relative_to(self.repo).as_posix() if isinstance(arg, Path) else str(arg) for arg in args]
+        return self.run_cmd([BASH, (SCRIPTS/script).as_posix(), operation, *relative], check=check)
     def approve_fixture(self):
         # This is synthetic fixture verdict data, not approval of product code.
         self.gate('review-gate.sh', 'record', self.plan, 'code', 'pass', 'mstack-code-review')
@@ -84,33 +86,41 @@ created: 2026-10-07
         self.gate('result-gate.sh', 'assert-health-result', self.result)
         self.gate('review-gate.sh', 'assert-completable', self.plan)
         self.gate('review-gate.sh', 'assert-no-downgrade', self.plan)
-        self.plan.write_text(self.plan.read_text().replace('status: in-progress', 'status: done'))
+        content = self.plan.read_text().replace('status: in-progress', 'status: done')
+        self.plan.write_text(content + '\n## Implementation Notes\nVerified fixture output.\n')
         (self.repo/'output.txt').write_text('verified fixture output\n')
         self.git('add', 'docs/plans/001-disposable.md', 'output.txt')
         self.git('commit', '-qm', 'fixture completed work')
-        # Real sequence has a hash-backfill amend before the work-committed gate.
-        content = self.plan.read_text()+'\n## Implementation Notes\nWork commit: '+self.git('rev-parse','HEAD').stdout.strip()+'\n'
-        self.plan.write_text(content)
-        self.git('add', 'docs/plans/001-disposable.md')
-        self.git('commit', '--amend', '--no-edit')
         self.gate('review-gate.sh', 'assert-work-committed', self.plan)
     def assert_no_completion(self):
         self.assertTrue(self.plan.exists())
         self.assertFalse(self.archive.exists())
         self.assertNotEqual(self.git('rev-parse', '--verify', 'refs/tags/'+self.tag, check=False).returncode, 0)
     def test_watched_success_archive_and_tag_order(self):
-        health = self.run_cmd(['bash', str(SCRIPTS/'health-check.sh'), 'run'])
+        health = self.run_cmd([BASH, (SCRIPTS/'health-check.sh').as_posix(), 'run'])
         self.assertIn('VERDICT:NONE-DECLARED', health.stdout)
         self.assertIn('COMPOSITE:n/a', health.stdout)
         self.approve_fixture()
         self.complete_before_archive()
         self.assert_no_completion()  # Committed work alone is not archive/tag completion.
+        work_commit = self.git('rev-parse', 'HEAD').stdout.strip()
+        self.git('commit', '--allow-empty', '-qm', 'unrelated intervening commit')
+        plan_path = self.plan.relative_to(self.repo).as_posix()
+        archive_path = self.archive.relative_to(self.repo).as_posix()
+        work_line = self.git('log', '-1', '--format=`%h` - `%s`', '--', plan_path).stdout.strip()
         self.archive.parent.mkdir()
-        self.git('mv', str(self.plan.relative_to(self.repo)), str(self.archive.relative_to(self.repo)))
+        self.git('mv', plan_path, archive_path)
+        with self.archive.open('a') as archived:
+            archived.write(f'\n**Commit:** {work_line}\n')
+        self.git('add', archive_path)
         self.git('commit', '-qm', 'fixture archive')
         self.git('tag', '-a', self.tag, '-m', 'fixture completion')
         self.assertFalse(self.plan.exists())
-        self.assertTrue(self.archive.exists())
+        commit_line, = (line for line in self.git('show', f'HEAD:{archive_path}').stdout.splitlines()
+                        if line.startswith('**Commit:** '))
+        recorded_hash = commit_line.split('`')[1]
+        self.git('merge-base', '--is-ancestor', recorded_hash, 'HEAD')
+        self.assertEqual(self.git('rev-parse', recorded_hash).stdout.strip(), work_commit)
         self.assertEqual(self.git('rev-parse', self.tag+'^{commit}').stdout, self.git('rev-parse', 'HEAD').stdout)
         self.assertEqual(self.git('status','--porcelain').stdout, '')
         self.gate('review-gate.sh', 'assert-completable', self.archive)

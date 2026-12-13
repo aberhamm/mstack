@@ -202,6 +202,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
   delegation for implementation is now mandated rather than implied.
 
 ### Fixed
+- **Completed plans link to their work commit.** The archive commit records
+  the reference without rewriting the work commit, and stale references in
+  existing archives are corrected.
 - **Plan file paths work across shells and directory links.** Review gates and
   plan lints resolve repository paths with Git, including under omp on Windows.
   Review commands that require a plan in the current repository now explain

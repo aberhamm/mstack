@@ -33,10 +33,10 @@ behavior.
   forever. The **worker keeps its never-commit contract** — this commit-on-
   completion duty lives with the orchestrator (Step 7a), after the gate passes,
   so the health gate can still roll back on failure.
-- Step 7a runs `assert-work-committed` **after** the hash-backfill
-  `git commit --amend` and **before** the archive `git mv`, so it inspects the
-  post-work committed state; on failure it HALTS and reports the stray paths (no
-  auto-`git add`, no `mstack/plan-*-done` tag).
+- Step 7a runs `assert-work-committed` **after** the work commit and **before**
+  the archive move, so it inspects the post-work committed state. On failure it
+  HALTS and reports the stray paths (no auto-`git add`, no `mstack/plan-*-done`
+  tag). The archive commit records the work commit reference.
 
 **Honest residual — the Step 7a check is the real enforcement.** A `pre-commit`
 hook *cannot* detect uncommitted work (by definition it is not in the commit),
