@@ -1,7 +1,7 @@
 ---
 id: 106
 title: stream the pre-commit WSL snapshot instead of reading /mnt/c
-status: pending
+status: in-progress
 blocked-by: []
 priority:
 goal: stream-the-pre-commit-wsl-snapshot-instead-of-reading-mnt-c
