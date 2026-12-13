@@ -49,7 +49,11 @@ The hook invokes the runner natively on Unix. From Git Bash, the hook takes a
 temporary WSL-native snapshot of the checkout's working tree and runs the suite
 there. The 300 s deadline includes the copy, and the hook removes the snapshot
 even on timeout. Metadata changes add `--metadata`, which also requires Ruby
-in the runner's environment.
+in the runner's environment. Inside `git commit` on Windows the suite has
+measured two to three times slower than the same snapshot run started
+directly (232 s versus 84 s, and one commit hit the 300 s deadline). A retry
+of a timed-out commit has passed; time a direct run before treating a timeout
+as a real regression.
 
 **Do not run `./setup` merely to sync the hook** (or for any routine purpose).
 From a development checkout it now links into the configured Skillshare source,

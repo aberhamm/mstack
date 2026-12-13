@@ -221,4 +221,4 @@ plan 101 fixes that cause, this part fixes the fail-open response to it.
 - `CHANGELOG.md` (modified)
 - `docs/plans/058-review-gate-record-fail-closed.md` (modified)
 
-**Commit:** `4a170e7` — `fix(mstack-run): review-gate record and plan lookup fail closed`
+**Commit:** `3ea7c57` — `fix(mstack-run): review-gate record and plan lookup fail closed`

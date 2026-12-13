@@ -193,4 +193,4 @@ Checks that run pytest now go through the same `_safe_to_probe` screen as every 
 - `skills/mstack-run/scripts/verify-lint-smoke.sh` (modified)
 - `docs/plans/046-doctor-probes-verification-checks.md` (modified)
 
-**Commit:** `4e8fdca` — `fix(mstack-run): screen pytest checks and ignore plan files in flag lookup`
+**Commit:** `102f029` — `fix(mstack-run): screen pytest checks and ignore plan files in flag lookup`
