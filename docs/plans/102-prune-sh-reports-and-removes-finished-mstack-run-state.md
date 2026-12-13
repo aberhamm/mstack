@@ -1,7 +1,7 @@
 ---
 id: 102
 title: Report and optionally remove finished mstack run state and integrated worktrees (prune.sh)
-status: in-progress
+status: done
 blocked-by: []
 priority:
 goal: prune-mstack-run-state
@@ -11,6 +11,8 @@ review-required: eng
 review: adversarial
 tui-fixture: n/a  # reads only tmux's pane_current_path (a directory) to detect live use; never scrapes pane content
 created: 2026-12-10
+completed: 2026-12-13
+reviewed: false
 qa: automated
 reviews:
   - type=eng verdict=approved date=2026-12-12 by=plan-eng-review
@@ -752,3 +754,112 @@ files (so the `du -k` rounding cannot hide them).
 - **VERDICT:** ENG CLEARED — ready to implement.
 
 NO UNRESOLVED DECISIONS
+
+## Implementation Notes
+
+Report-only runs on the Studio (`ms-128g-bln`), 2026-12-12, against the
+amended (text/media + budget) implementation, with `TMUX_TMPDIR` pointed at an
+empty scratch directory so no live tmux server was queried (lsof ran
+normally). No `--apply` was run against any real repo.
+
+`prune.sh --repo /Users/matthew/dev/voice-studio` (exit 0, 32 s):
+
+```
+total	prune	run-state	22	8058548224
+total	prune	worktree	2	154288128
+total	keep	run-state	17	835764224
+total	keep	worktree	14	7936151552
+text	kept	50461	464617472
+budget	5368709120	9398157312	1339609088	under
+```
+
+Prune reasons: 22 eligible (run state), 2 eligible (worktrees). Keep
+reasons: 8 no-plan-id, 7 text-only, 1 not-integrated, 1 keep-plans (run
+state); 7 dirty, 3 `ignored-content:.mstack/`, 2 `ignored-content:static/`,
+2 not-integrated (worktrees).
+
+`prune.sh --repo /Users/matthew/dev/expense-sharing-app` (exit 0, 5 s):
+
+```
+total	prune	run-state	42	2259824640
+total	prune	worktree	0	0
+total	keep	run-state	16	14015520768
+total	keep	worktree	0	0
+text	kept	2927	53862400
+budget	5368709120	16341192704	14081368064	over
+```
+
+Prune reasons: 42 eligible. Keep reasons: 5 no-plan-id, 4 keep-plans,
+3 plan-not-done, 2 text-only, 2 not-integrated. The budget stays `over`
+because no entry failed only `recent`; the biggest kept entries are
+`evidence/native-glass-run-20261027` (4.9 GB, no-plan-id),
+`evidence/plan-036` (2.6 GB, keep-plans), `evidence/plan-24` and
+`completed-worktree-state/024-foreground-20261025` (2.5 and 2.1 GB,
+plan-not-done in the committed plan file).
+
+Implementation choices worth knowing:
+
+- Per-file sizes for the text/media split come from one Perl `lstat` walk
+  using `du -k`'s arithmetic (512-byte blocks rounded up to KiB, a hard-linked
+  inode counted once), not from parsing `du -ak` output: BSD `du` has no NUL
+  output, and the measured evidence holds names that are not line-safe. Entry
+  sizes and `TOTAL` still come from `du -sk`. The same walk yields the newest
+  file time for rule (5), so a tree is not walked a second time by `find`.
+- A tmux socket whose `info` fails with "No such file or directory" (the
+  socket vanished between listing and probing) is treated as stale, like the
+  no-server and connection-refused messages.
+- `git status --ignored` is read with `-z`, and a failed `git status` keeps
+  the worktree as `dirty` (fail closed).
+- On `--apply`, a changed git ref reloads the committed plan index, and the
+  completion tags are re-read for every re-check.
+- Adversarial review hardening (both real-repo reports re-run afterwards,
+  identical output): an ignored path inside any `.mstack/` segment is never
+  regenerable, even under a regenerable name (`.mstack/.../test-results/`);
+  an ignored `dir/` entry is never regenerable, because with
+  `--untracked-files=all` Git lists the files of an ignored directory one by
+  one, so a `dir/` entry is a nested repository Git did not descend into;
+  `git ls-files -v` tags of assume-unchanged (lowercase) or skip-worktree
+  (`S`) files mark the worktree `dirty`, since status hides those edits and
+  `worktree remove` would discard them. A failed move reports its trash
+  folder (`mv-failed:<dest>`).
+- Design deviation: worktree recency guard, added per Matthew 2026-12-13
+  (picker: "Add 14-day guard"). After the `in-use` check, a worktree
+  created or changed within `--days` (default 14) is `keep recent`; if its
+  times cannot be read it is `keep recency-unknown` (fail closed). "Changed"
+  is the newest mtime of the worktree directory and of `HEAD`, `index` and
+  `logs/HEAD` in its private git dir (`.git/worktrees/<name>/`): creation,
+  checkout, commit, reset and index refresh all move one of them. File
+  contents are not walked (a tracked edit is already `dirty`; walking
+  `node_modules` would be slow), and the scan's own git calls write none of
+  these (`--no-optional-locks`). `--apply` recomputes the cutoff and
+  re-checks, so a worktree touched between report and apply is skipped
+  `changed-since-report` (smoke case 24). This closes the adversarial
+  review's high finding that an agent working in a worktree only by
+  absolute path (no cwd, no tmux pane there) was not seen as in use. Re-run
+  report-only on both repos with the guard: output identical to the
+  footers above (the two eligible voice-studio worktrees were last changed
+  2026-10-20).
+
+### Completion summary
+
+prune.sh reports finished run state and integrated worktrees; with
+`--apply` it moves only media files to the Trash and removes worktrees with
+a plain `git worktree remove`. lib.sh gains exit codes 41 and 42, and
+prune-smoke.sh (24 cases, bash 5 and /bin/bash 3.2) is registered in
+repo-smoke.sh. Per Matthew (picker, 2026-12-13), a clean, integrated
+worktree changed within `--days` is kept as `recent` (or `recency-unknown`),
+closing the adversarial high finding about agents using a worktree only by
+absolute path. Matthew's picker answers of 2026-12-12 confirmed the Design
+as written: the budget may propose media younger than `--days` from older
+done plans, text is summary.md plus md/txt/json/log under 1 MB, and the
+regenerable-ignored list stands.
+
+**Files changed:**
+
+- `skills/mstack-run/scripts/lib.sh` (modified)
+- `skills/mstack-run/scripts/repo-smoke.sh` (modified)
+- `docs/plans/102-prune-sh-reports-and-removes-finished-mstack-run-state.md` (modified)
+- `skills/mstack-run/scripts/prune.sh` (created)
+- `skills/mstack-run/scripts/prune-smoke.sh` (created)
+
+**Commit:** `a229b3d` — `feat(mstack-run): add prune.sh to report and remove finished run state`
