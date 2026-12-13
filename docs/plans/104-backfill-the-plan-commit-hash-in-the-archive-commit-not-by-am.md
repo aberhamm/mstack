@@ -1,7 +1,7 @@
 ---
 id: 104
 title: backfill the plan commit hash in the archive commit, not by amending
-status: pending
+status: in-progress
 blocked-by: []
 priority:
 goal: backfill-the-plan-commit-hash-in-the-archive-commit-not-by-am
