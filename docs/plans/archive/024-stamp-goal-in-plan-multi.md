@@ -95,4 +95,4 @@ Added slug derivation logic to plan-multi SKILL.md Step 5 with custom slug detec
 
 - `skills/mstack-plan-multi/SKILL.md` (modified)
 
-**Commit:** `32d65e5` — `feat(mstack-plan-multi): stamp goal field and suggest goal-based commands`
+**Commit:** `9823b88` — `feat(mstack-plan-multi): stamp goal field and suggest goal-based commands`

@@ -104,4 +104,4 @@ Implemented validated private Paperclip profiles and atomic repository bindings 
 - `skills/mstack-run/scripts/test_paperclip_config.py`
 - `skills/mstack-run/scripts/hook-env-smoke.sh`
 
-**Commit:** `f0d841a` — feat(paperclip): complete plan 93
+**Commit:** `af8678b` — feat(paperclip): complete plan 93

@@ -100,4 +100,4 @@ Added `--goal <slug>` filtering to pick-next.sh. While-shift argument parsing lo
 
 - `skills/mstack-run/scripts/pick-next.sh` (modified)
 
-**Commit:** `52e2ec3` — `feat(mstack-run): goal-based candidate filtering in picker`
+**Commit:** `32b684b` — `feat(mstack-run): goal-based candidate filtering in picker`

@@ -267,4 +267,4 @@ every check out before it runs and reads as a false 0/N failure. Use a
 - `AGENTS.md` (modified)
 - `skills/mstack-wrap-up/SKILL.md` (created)
 
-**Commit:** `0957d41` — `feat(mstack-wrap-up): skill core — recall pass, delegated scan, verdict`
+**Commit:** `6ddc1db` — `feat(mstack-wrap-up): skill core — recall pass, delegated scan, verdict`

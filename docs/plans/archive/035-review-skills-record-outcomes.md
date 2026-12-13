@@ -140,4 +140,4 @@ contiguous.
 - `skills/mstack-run/references/implement-spec.md` (modified)
 - `skills/mstack-run/references/subagent-prompt.md` (modified)
 
-**Commit:** `80bb785` — `feat(mstack): review skills record verdicts; forbid agents self-clearing gates`
+**Commit:** `c47bc5a` — `feat(mstack): review skills record verdicts; forbid agents self-clearing gates`

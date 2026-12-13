@@ -170,4 +170,4 @@ where repo_root and the picker's `$NEXT` align.)
 - `skills/mstack-run/scripts/status.sh` (modified)
 - `skills/mstack-status/SKILL.md` (modified)
 
-**Commit:** `fbb3216` — `feat(mstack): approved plans are always committed — no dirty resting state`
+**Commit:** `1fe39c9` — `feat(mstack): approved plans are always committed — no dirty resting state`

@@ -407,4 +407,4 @@ Git Bash on this laptop, staging the shipped hook and `hook-env-smoke.sh`,
 ran all 22 suites through the hook and finished in 60.6 s wall time, with no
 bypass (before this change the same kind of commit hit the 300 s limit).
 
-**Commit:** c741f81 perf(mstack-run): stream the pre-commit WSL snapshot as one Git pack
+**Commit:** 8e8b08e perf(mstack-run): stream the pre-commit WSL snapshot as one Git pack

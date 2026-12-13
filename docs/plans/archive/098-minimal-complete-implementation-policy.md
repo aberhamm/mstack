@@ -390,4 +390,4 @@ tool-event transcripts; Codex JSON does not repeat the resolved model.
 
 **Evidence:** `/Users/matthew/.local/state/mstack/implement-098-20261020/`
 
-**Commit:** `4f41f13` — `feat(mstack-run): guide workers toward complete reuse-first implementations`
+**Commit:** `d055070` — `feat(mstack-run): guide workers toward complete reuse-first implementations`

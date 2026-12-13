@@ -113,4 +113,4 @@ Added goal-based scoping to mstack-run. SKILL.md Step 1b now documents a 5-step 
 - `skills/mstack-run/SKILL.md` (modified)
 - `skills/mstack-run/scripts/manifest.sh` (modified)
 
-**Commit:** `56a4202` — `feat(mstack-run): goal-based scoping in orchestrator and manifest`
+**Commit:** `1d283c3` — `feat(mstack-run): goal-based scoping in orchestrator and manifest`

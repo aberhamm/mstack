@@ -284,4 +284,4 @@ made about uncommitted work.
 - `skills/mstack-run/scripts/amendment-repass.sh` (created)
 - `skills/mstack-run/scripts/amendment-repass-smoke.sh` (created)
 
-**Commit:** `9d1ba65` — `feat(plan 091): amendment re-pass for review fixes`
+**Commit:** `4c5d378` — `feat(plan 091): amendment re-pass for review fixes`

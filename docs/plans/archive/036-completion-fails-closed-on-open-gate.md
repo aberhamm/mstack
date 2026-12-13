@@ -166,4 +166,4 @@ assert-no-downgrade both pass.
 - `skills/mstack-plan-doctor/SKILL.md` (modified)
 - `skills/mstack-backlog/SKILL.md` (modified)
 
-**Commit:** `8b780f4` — `feat(mstack-run): completion fails closed on any open review gate`
+**Commit:** `2e0515a` — `feat(mstack-run): completion fails closed on any open review gate`

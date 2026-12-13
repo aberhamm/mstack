@@ -98,4 +98,4 @@ Added structured onboarding helpers and actionable connect/status/reconnect/disa
 - `skills/mstack-run/scripts/paperclip_onboarding.py`
 - `skills/mstack-run/scripts/test_paperclip_onboarding.py`
 
-**Commit:** `c6ad174` — feat(paperclip): complete plan 95
+**Commit:** `db5b7db` — feat(paperclip): complete plan 95

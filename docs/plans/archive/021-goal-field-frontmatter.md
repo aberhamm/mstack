@@ -115,4 +115,4 @@ Added goal: field to plan-template.md frontmatter and EXIT_GOAL_NOT_FOUND=15 exi
 - `skills/mstack-run/scripts/lib.sh` (modified)
 - `skills/mstack-run/scripts/pick-next.sh` (modified)
 
-**Commit:** `4608031` — `feat(mstack-run): goal-qualified plan identity model`
+**Commit:** `05a70c0` — `feat(mstack-run): goal-qualified plan identity model`

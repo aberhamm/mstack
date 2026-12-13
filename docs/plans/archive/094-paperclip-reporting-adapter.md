@@ -102,4 +102,4 @@ Added native bounded human-session reporting with official credentials, durable 
 - `skills/mstack-run/scripts/paperclip.sh`
 - `skills/mstack-run/scripts/test_paperclip_transport.py`
 
-**Commit:** `a150763` — feat(paperclip): complete plan 94
+**Commit:** `d42e8e8` — feat(paperclip): complete plan 94

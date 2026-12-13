@@ -181,4 +181,4 @@ issues (a `by`-field injection vector, an awk-newline record bug, and a
 - `skills/mstack-run/scripts/review-gate-smoke.sh` (created)
 - `skills/mstack-run/scripts/fixtures/review-gate/*.md` (created)
 
-**Commit:** `ad99a33` — `feat(mstack-run): fail-closed review-record format + completion-gate script`
+**Commit:** `eeb702b` — `feat(mstack-run): fail-closed review-record format + completion-gate script`

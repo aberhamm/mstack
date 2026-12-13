@@ -161,4 +161,4 @@ their first-pass verdict. Forward references to plans 027/028 are kept condition
 
 - `skills/mstack-plan-doctor/SKILL.md` (modified)
 
-**Commit:** `93d3f78` — `feat(plan-doctor): re-validate plans after auto-fix and review edits`
+**Commit:** `a066361` — `feat(plan-doctor): re-validate plans after auto-fix and review edits`

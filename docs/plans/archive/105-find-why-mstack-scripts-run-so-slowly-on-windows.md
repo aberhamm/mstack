@@ -320,4 +320,4 @@ verification 8/8.
 - `docs/rules/development-commands-detail.md` (modified)
 - `skills/mstack-run/scripts/fork-bench.sh` (created)
 
-**Commit:** `4f14761` — `perf(mstack-run): one awk pass per plan lookup; measure Windows launch cost`
+**Commit:** `58b5510` — `perf(mstack-run): one awk pass per plan lookup; measure Windows launch cost`

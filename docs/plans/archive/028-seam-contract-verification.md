@@ -196,4 +196,4 @@ regardless of input entry order. No deviations from the Design section.
 - `skills/mstack-plan-doctor/SKILL.md` (modified)
 - `skills/mstack-plan-doctor/references/seam-contracts.md` (created)
 
-**Commit:** `5b96654` — `feat(plan-doctor): seam-contract verification across dependency edges`
+**Commit:** `32c08d8` — `feat(plan-doctor): seam-contract verification across dependency edges`

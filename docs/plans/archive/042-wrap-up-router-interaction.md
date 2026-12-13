@@ -261,4 +261,4 @@ only coherent reading of the "asks NOTHING after the transfer" clause.
 
 - `skills/mstack-wrap-up/SKILL.md` (modified)
 
-**Commit:** `4fb3e8d` — `feat(mstack-wrap-up): router + interaction layer — sinks, budget, close offer`
+**Commit:** `5133de9` — `feat(mstack-wrap-up): router + interaction layer — sinks, budget, close offer`

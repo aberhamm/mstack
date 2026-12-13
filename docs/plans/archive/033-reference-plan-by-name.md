@@ -136,4 +136,4 @@ holds.
 - `skills/mstack-status/SKILL.md` (modified)
 - `skills/mstack-plan-new/SKILL.md` (modified)
 
-**Commit:** `aed2449` — `feat(mstack): reference plans by name/title, not just numeric ID`
+**Commit:** `ff8da16` — `feat(mstack): reference plans by name/title, not just numeric ID`

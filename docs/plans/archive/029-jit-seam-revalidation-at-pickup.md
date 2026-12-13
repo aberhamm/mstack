@@ -163,4 +163,4 @@ regex-special chars. No deviations from Design.
 - `skills/mstack-run/SKILL.md` (modified)
 - `skills/mstack-run/scripts/seam-check.sh` (created)
 
-**Commit:** `b0b0513` — `feat(mstack-run): JIT seam re-validation at plan pickup`
+**Commit:** `663789e` — `feat(mstack-run): JIT seam re-validation at plan pickup`

@@ -298,4 +298,4 @@ Post-fix measurements, both required by the amended ACs:
 - `skills/mstack-run/scripts/fixture-lint.sh` (created)
 - `skills/mstack-run/scripts/fixture-lint-smoke.sh` (created)
 
-**Commit:** `91653e2` — `feat(plan 089): fixture-as-artifact lint for pane-dependent plans`
+**Commit:** `53b1904` — `feat(plan 089): fixture-as-artifact lint for pane-dependent plans`

@@ -156,4 +156,4 @@ format. No deviations from the Design section.
 - `skills/mstack-plan-doctor/SKILL.md` (modified)
 - `skills/mstack-plan-doctor/references/adversarial-audit.md` (created)
 
-**Commit:** `fe8d2b6` — `feat(plan-doctor): adversarial cross-model audit mode (Step 3.5)`
+**Commit:** `b7ef5fc` — `feat(plan-doctor): adversarial cross-model audit mode (Step 3.5)`

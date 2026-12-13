@@ -161,4 +161,4 @@ consumes.
 - `skills/mstack-run/scripts/manifest.sh` (modified)
 - `skills/mstack-run/scripts/plan-ref-smoke.sh` (created)
 
-**Commit:** `83c3201` — `feat(mstack-run): shared plan-reference resolver library`
+**Commit:** `0347850` — `feat(mstack-run): shared plan-reference resolver library`

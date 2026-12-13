@@ -172,4 +172,4 @@ repo by the implementation; the parent activates it after landing this plan.
 - `.githooks/pre-commit`, `.githooks/pre-push` (created)
 - `skills/mstack-run/hooks/pre-commit`, `skills/mstack-run/hooks/pre-push` (created)
 
-**Commit:** `8780c98` — `feat(mstack): non-optional enforcement — git hook + retroactive audit`
+**Commit:** `18466c6` — `feat(mstack): non-optional enforcement — git hook + retroactive audit`

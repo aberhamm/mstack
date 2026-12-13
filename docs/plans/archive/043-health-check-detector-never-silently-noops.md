@@ -299,4 +299,4 @@ with regression tests for both shadowing directions.
 - `skills/mstack-run/scripts/lib.sh` (modified)
 - `skills/mstack-run/scripts/result-gate.sh` (created)
 
-**Commit:** `23726b5` — `fix(mstack-run): health gate can no longer silently no-op or be lied about`
+**Commit:** `8dfcb53` — `fix(mstack-run): health gate can no longer silently no-op or be lied about`

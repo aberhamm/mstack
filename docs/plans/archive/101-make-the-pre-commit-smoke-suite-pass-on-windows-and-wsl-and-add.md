@@ -586,6 +586,6 @@ Fixed all SC2337 sites without suppressions and resolved all three independent r
 - `docs/plans/101-make-the-pre-commit-smoke-suite-pass-on-windows-and-wsl-and-add.md` (modified)
 - `skills/mstack-run/scripts/repo-smoke.sh` (created)
 
-**Commit:** `09b194f` — `fix(mstack-run): run the pre-commit smoke suite on Windows through a WSL snapshot`
+**Commit:** `6d6b0d8` — `fix(mstack-run): run the pre-commit smoke suite on Windows through a WSL snapshot`
 
 **Delegated run (real Git Bash commit of `09b194f`):** 168 s wall, all 20 suites passed. Per suite: waiver 82 s, health-score 51 s, result-gate 40 s, plan-ref 39 s, review-gate 35 s, fixture-lint 26 s, premise-lint 25 s, pick-next 20 s, install-paths 16 s, amendment-repass 13 s, hook-chain 11 s, verify-lint 9 s, health-reach 6 s, rule-toggle 5 s, hook-env 3 s, wrapup-scan 2 s, brief-content 2 s, script-mode, wrapup-ending and seam-check under 1 s each.

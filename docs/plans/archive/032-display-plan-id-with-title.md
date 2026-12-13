@@ -141,4 +141,4 @@ passes clean — this is pre-existing, not a regression.
 - `skills/mstack-plan-doctor/SKILL.md` (modified)
 - `skills/mstack-status/SKILL.md` (modified)
 
-**Commit:** `b225b89` — `feat(mstack): cite every plan as "ID: Title", never a bare number`
+**Commit:** `7db6a7e` — `feat(mstack): cite every plan as "ID: Title", never a bare number`

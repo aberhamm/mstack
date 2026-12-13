@@ -108,4 +108,4 @@ Implemented and installed reviewed native tracking pin42347a3964d5b25c55c75c18dc
 - `skills/mstack-run/scripts/paperclip_install.py`
 - `skills/mstack-run/scripts/test_paperclip_migration.py`
 
-**Commit:** `267518e` — feat(paperclip): complete plan 97
+**Commit:** `36987dc` — feat(paperclip): complete plan 97

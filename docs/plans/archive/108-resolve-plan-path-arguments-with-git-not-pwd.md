@@ -377,4 +377,4 @@ but not its committed mode after `record` rewrote it. It now restores with
 - `skills/mstack-run/scripts/amendment-repass-smoke.sh` (modified)
 - `skills/mstack-run/scripts/fixtures/plan-path.bash` (created)
 
-**Commit:** `2427b1f` — `fix(mstack-run): resolve plan path arguments with git, not pwd`
+**Commit:** `d0e6b24` — `fix(mstack-run): resolve plan path arguments with git, not pwd`

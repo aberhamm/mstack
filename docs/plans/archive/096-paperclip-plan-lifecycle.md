@@ -114,4 +114,4 @@ Added a shared lifecycle helper and thin authoring, execution, review, handoff, 
 - `skills/mstack-run/scripts/test_paperclip_lifecycle.py`
 - `skills/mstack-run/scripts/test_paperclip_lifecycle_characterization.py`
 
-**Commit:** `f3988ff` — feat(paperclip): complete plan 96
+**Commit:** `711adf8` — feat(paperclip): complete plan 96

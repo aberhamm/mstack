@@ -241,4 +241,4 @@ intact; hooks + scripts bash -n / shellcheck clean.
 - `skills/mstack-run/scripts/lib.sh` (modified)
 - `skills/mstack-run/scripts/review-gate.sh` (modified)
 
-**Commit:** `59c4ea9` — `feat(mstack-run): completion requires the work product committed`
+**Commit:** `763e4fc` — `feat(mstack-run): completion requires the work product committed`

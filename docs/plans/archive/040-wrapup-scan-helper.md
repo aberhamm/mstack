@@ -266,4 +266,4 @@ in this plan's scope and is left as a follow-up.
 - `skills/mstack-run/scripts/wrapup-scan.sh` (created)
 - `skills/mstack-run/scripts/wrapup-scan-smoke.sh` (created)
 
-**Commit:** `70bede9` — `feat(mstack-run): wrapup-scan.sh deterministic session scan helper`
+**Commit:** `66901e8` — `feat(mstack-run): wrapup-scan.sh deterministic session scan helper`

@@ -279,4 +279,4 @@ missing directive; both were restored and the suite returned to 44/44.
 - `docs/review-hardening-proposal.md` (modified)
 - `skills/mstack-run/scripts/brief-content-smoke.sh` (created)
 
-**Commit:** `da53ac8` — `feat(plan 090): brief the outside voice to attack premises`
+**Commit:** `2cf5305` — `feat(plan 090): brief the outside voice to attack premises`

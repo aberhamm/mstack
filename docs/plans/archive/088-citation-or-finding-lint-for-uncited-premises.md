@@ -296,4 +296,4 @@ and it was rewritten to the real file, per Rule 1's own remediation.
 - `skills/mstack-run/scripts/premise-lint-smoke.sh` (created)
 - `skills/mstack-run/scripts/rule-toggle-smoke.sh` (created)
 
-**Commit:** `1a15e31` — `feat(plan 088): citation-or-finding lint for uncited premises`
+**Commit:** `f3056f5` — `feat(plan 088): citation-or-finding lint for uncited premises`
