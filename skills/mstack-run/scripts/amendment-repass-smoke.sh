@@ -40,6 +40,9 @@ set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 AR="$SCRIPT_DIR/amendment-repass.sh"
+# shellcheck source=skills/mstack-run/scripts/fixtures/plan-path.bash
+# shellcheck disable=SC1091  # sourced fixture is not a standalone .sh input
+. "$SCRIPT_DIR/fixtures/plan-path.bash"
 
 CLEAN=()
 cleanup() { [ "${#CLEAN[@]}" -gt 0 ] && rm -rf "${CLEAN[@]}"; }
@@ -217,5 +220,14 @@ rc="$(run_rc record 011 9 p2 review-edit codex 0)"
 rc="$(run_rc assert-rechecked 011)"
 [ "$rc" -eq 39 ] || fail "a mis-numbered record must not clear the real amendment, got $rc"
 ok "record refuses a round with no matching capture"
+
+check_linked_amendment() {
+  local out rel='docs/plans/012-fixture.md'
+  out="$(run assert-rechecked "$1/$rel")" || fail "linked plan assertion failed: $out"
+  grep -Fxq "amendment-repass: 012: never amended plan ($rel)" <<< "$out" \
+    || fail "linked plan assertion used the wrong path: $out"
+}
+with_plan_dir_link "$TMP" "$TMP-link" check_linked_amendment || exit 1
+ok 'linked plan assertion reports its repo-relative path'
 
 echo "[amendment-repass-smoke] all $PASSED checks passed"

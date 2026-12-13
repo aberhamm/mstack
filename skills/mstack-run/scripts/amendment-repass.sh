@@ -157,21 +157,6 @@ _norm_sev() {
 _ts() { date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo "unknown"; }
 
 # --- Plan + path resolution -------------------------------------------------
-# Same shape as premise-lint.sh's resolver: a path on disk wins, otherwise the
-# shared plan-ref resolver.
-_plan_relpath_ar() {
-  local arg="$1" root abs out id
-  root="$(repo_root)"
-  if [ -f "$arg" ]; then
-    abs="$(cd "$(dirname "$arg")" && pwd)/$(basename "$arg")"
-    printf '%s\n' "${abs#"$root"/}"
-    return 0
-  fi
-  out="$(resolve_plan_ref "$arg")" || return 1
-  id="${out%% *}"
-  plan_file_for_id "$id"
-}
-
 # _plan_id <plan-abs>: the plan's frontmatter id, zero-padded to width 3 — the
 # filename convention plan_label already uses. Falls back to the raw value when
 # it is not numeric, so a nonstandard id still gets a record rather than
@@ -218,8 +203,8 @@ REL=""; ABS=""; PID=""
 _resolve() {
   local arg="$1" root
   root="$(repo_root)"
-  REL="$(_plan_relpath_ar "$arg")" || die "cannot resolve plan: $arg"
-  case "$REL" in /*|[A-Za-z]:[\\/]*) ABS="$REL" ;; *) ABS="$root/$REL" ;; esac
+  REL="$(plan_relpath "$arg")" || die "cannot resolve plan: $arg"
+  case "$REL" in /*|[A-Za-z]:[\\/]*|\\\\*) ABS="$REL" ;; *) ABS="$root/$REL" ;; esac
   [ -r "$ABS" ] || die "plan file not readable: $ABS"
   PID="$(_plan_id "$ABS")" || die "plan has no frontmatter id: $REL"
 }
@@ -334,7 +319,7 @@ cmd_assert_rechecked() {
 
   local rec
   rec="$(_jsonl "$PID")"
-  printf 'amendment-repass: %s\n' "$(_label "$PID")"
+  printf 'amendment-repass: %s (%s)\n' "$(_label "$PID")" "$REL"
 
   # NO RECORDS IS NOT A FINDING, and this is the honest residual in one branch:
   # the gate can only assert over amendments the doctor captured. A plan edited
@@ -398,6 +383,7 @@ main() {
   local c="${1:-}"
   [ -n "$c" ] || usage
   shift
+  repo_root >/dev/null
   case "$c" in
     # STRICT arity, checked here and before any side effect. Not "at least four"
     # — a fifth argument means the caller is passing something this script does

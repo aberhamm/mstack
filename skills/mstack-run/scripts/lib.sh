@@ -267,11 +267,13 @@ rule_mode_line() {
   return 1
 }
 
-# Cached repo root
+# Cache both Git's spelling (for comparison) and Bash's (for file access).
 _MSTACK_REPO_ROOT=""
+_MSTACK_GIT_TOP=""
 repo_root() {
   [ -n "$_MSTACK_REPO_ROOT" ] && { echo "$_MSTACK_REPO_ROOT"; return; }
-  _MSTACK_REPO_ROOT="$(git rev-parse --show-toplevel 2>/dev/null || echo "$PWD")"
+  _MSTACK_GIT_TOP="$(git rev-parse --show-toplevel 2>/dev/null)" || _MSTACK_GIT_TOP=""
+  _MSTACK_REPO_ROOT="${_MSTACK_GIT_TOP:-$PWD}"
   # Git for Windows emits C:/ paths; Bash uses /c/. Normalize to the same
   # lexical form as callers' plain `pwd` without resolving macOS symlinks.
   _MSTACK_REPO_ROOT="$(cd "$_MSTACK_REPO_ROOT" && pwd)" || return 1
@@ -502,6 +504,35 @@ plan_file_for_id() {
     fi
   done < <(_plan_index "$pdir")
   return 1
+}
+
+# plan_relpath <arg>: repository-relative path of a plan file, an absolute
+# path for a file outside the current repository, or the resolver's answer
+# for an id/slug. Never strips one shell path by another.
+plan_relpath() {
+  local arg="$1" dir base out top prefix ref
+  if [ ! -f "$arg" ]; then
+    ref="$(resolve_plan_ref "$arg")" || return 1
+    plan_file_for_id "${ref%% *}"
+    return
+  fi
+
+  dir="$(dirname -- "$arg")"
+  base="$(basename -- "$arg")"
+  repo_root >/dev/null || return 1
+  if out="$(git -C "$dir" rev-parse --show-toplevel --show-prefix 2>/dev/null)"; then
+    top="${out%%$'\n'*}"
+    if [ -n "$_MSTACK_GIT_TOP" ] && [ "$top" = "$_MSTACK_GIT_TOP" ]; then
+      # At the root the prefix is empty, so substitution strips both newlines.
+      prefix="${out#"$top"}"
+      prefix="${prefix#$'\n'}"
+      printf '%s%s\n' "$prefix" "$base"
+      return 0
+    fi
+  fi
+
+  dir="$(CDPATH='' cd -- "$dir" && pwd -P)" || return 1
+  printf '%s/%s\n' "${dir%/}" "$base"
 }
 
 # plan_title <id>: print the plan's frontmatter title, falling back to a

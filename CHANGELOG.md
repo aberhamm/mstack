@@ -202,6 +202,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
   delegation for implementation is now mandated rather than implied.
 
 ### Fixed
+- **Plan file paths work across shells and directory links.** Review gates and
+  plan lints resolve repository paths with Git, including under omp on Windows.
+  Review commands that require a plan in the current repository now explain
+  when the given file is outside it.
 - **Windows pre-commit smoke tests no longer clone across `/mnt/c`.** The hook
   streams a Git pack into WSL, including staged objects not yet in `HEAD`.
 - **The update check no longer aborts when HOME is not set.** Some agent

@@ -1,7 +1,7 @@
 ---
 id: 108
 title: resolve plan path arguments with git, not pwd
-status: in-progress
+status: done
 blocked-by: []
 priority:
 goal: resolve-plan-path-arguments-with-git-not-pwd
@@ -9,6 +9,9 @@ allows-migrations: false
 needs-review: none
 review-required: eng
 created: 2026-12-13
+completed: 2026-12-13
+reviewed: false
+qa: automated
 reviews:
   - type=eng verdict=approved date=2026-12-13 by=plan-eng-review
 ---
@@ -339,3 +342,39 @@ Approval readiness: PASS.
 - `_read_target` already accepts plans outside the repository; its absolute
   pattern `/*|[A-Za-z]:[\\/]*` is reused by `plan-authored` and
   `_inside_target`.
+
+## Implementation Notes
+
+A shared Git-based resolver in `lib.sh` now gives a plan's
+repository-relative path in every shell and through directory links, keeps
+absolute paths for plans outside the repository, and gives a clear error
+when a review command needs a plan inside the repository. The old
+`pwd`-stripping logic is gone from `review-gate.sh` and the four lint
+scripts. Health gate PASS 7.0; 10/10 verification checks and three extra
+omp-shell probes passed. The independent reviewer found one medium issue
+(the four lint smokes ignored failures in the new linked-path case, because
+the fixture runs its check in a subshell); it was fixed with `|| exit 1` at
+each call site and shown to fail against the old implementation. The
+pre-commit hook's WSL run then caught a mode-only diff in the linked-path
+case of `review-gate-smoke.sh`: the case restored the fixture plan's content
+but not its committed mode after `record` rewrote it. It now restores with
+`git checkout`; the smoke passes in WSL (72 ok) and Git Bash (76 ok).
+
+**Files changed:**
+
+- `CHANGELOG.md` (modified)
+- `skills/mstack-run/scripts/lib.sh` (modified)
+- `skills/mstack-run/scripts/plan-ref-smoke.sh` (modified)
+- `skills/mstack-run/scripts/review-gate.sh` (modified)
+- `skills/mstack-run/scripts/review-gate-smoke.sh` (modified)
+- `skills/mstack-run/scripts/verify-lint.sh` (modified)
+- `skills/mstack-run/scripts/verify-lint-smoke.sh` (modified)
+- `skills/mstack-run/scripts/premise-lint.sh` (modified)
+- `skills/mstack-run/scripts/premise-lint-smoke.sh` (modified)
+- `skills/mstack-run/scripts/fixture-lint.sh` (modified)
+- `skills/mstack-run/scripts/fixture-lint-smoke.sh` (modified)
+- `skills/mstack-run/scripts/amendment-repass.sh` (modified)
+- `skills/mstack-run/scripts/amendment-repass-smoke.sh` (modified)
+- `skills/mstack-run/scripts/fixtures/plan-path.bash` (created)
+
+**Commit:** `2427b1f` — `fix(mstack-run): resolve plan path arguments with git, not pwd`

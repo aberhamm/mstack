@@ -45,6 +45,9 @@ FL="$SCRIPT_DIR/fixture-lint.sh"
 # shellcheck source=skills/mstack-run/scripts/lib.sh
 # shellcheck disable=SC1091  # resolved at runtime; lib.sh ships alongside
 . "$SCRIPT_DIR/lib.sh"
+# shellcheck source=skills/mstack-run/scripts/fixtures/plan-path.bash
+# shellcheck disable=SC1091  # sourced fixture is not a standalone .sh input
+. "$SCRIPT_DIR/fixtures/plan-path.bash"
 
 CLEAN=()
 cleanup() { [ "${#CLEAN[@]}" -gt 0 ] && rm -rf "${CLEAN[@]}"; }
@@ -522,5 +525,13 @@ ok "every run emits exactly one verdict line whose first token is one of the fou
 # --- 10. An unresolvable plan reference fails loudly ----------------------
 [ "$(rc_fl 999)" -ne 0 ] || fail "an unresolvable plan ref must not silently pass"
 ok "an unresolvable plan reference is an error, not a silent NOT-APPLICABLE"
+
+check_linked_fixture() {
+  local out rel='docs/plans/010-plain.md'
+  out="$(run_fl "$1/$rel")" || fail "linked plan lint failed: $out"
+  grep -Fxq "fixture-lint: $rel" <<< "$out" || fail "linked plan lint used the wrong path: $out"
+}
+with_plan_dir_link "$TMP" "$TMP-link" check_linked_fixture || exit 1
+ok 'linked plan lint reports its repo-relative path'
 
 echo "[fixture-lint-smoke] all $PASSED checks passed"

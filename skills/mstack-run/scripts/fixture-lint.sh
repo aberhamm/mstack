@@ -300,20 +300,6 @@ _sidecar_ok() {
   return 0
 }
 
-# Local plan resolution (same shape as premise-lint.sh's / verify-lint.sh's).
-_plan_relpath_fl() {
-  local arg="$1" root abs out id
-  root="$(repo_root)"
-  if [ -f "$arg" ]; then
-    abs="$(cd "$(dirname "$arg")" && pwd)/$(basename "$arg")"
-    printf '%s\n' "${abs#"$root"/}"
-    return 0
-  fi
-  out="$(resolve_plan_ref "$arg")" || return 1
-  id="${out%% *}"
-  plan_file_for_id "$id"
-}
-
 cmd_lint() {
   local arg="$1" root rel abs
 
@@ -326,8 +312,8 @@ cmd_lint() {
   fi
 
   root="$(repo_root)"
-  rel="$(_plan_relpath_fl "$arg")" || die "cannot resolve plan: $arg"
-  case "$rel" in /*|[A-Za-z]:[\\/]*) abs="$rel" ;; *) abs="$root/$rel" ;; esac
+  rel="$(plan_relpath "$arg")" || die "cannot resolve plan: $arg"
+  case "$rel" in /*|[A-Za-z]:[\\/]*|\\\\*) abs="$rel" ;; *) abs="$root/$rel" ;; esac
   [ -r "$abs" ] || die "plan file not readable: $abs"
 
   echo "fixture-lint: $rel"
@@ -409,6 +395,7 @@ main() {
   local c="${1:-}"
   [ -n "$c" ] || usage
   shift
+  repo_root >/dev/null
   case "$c" in
     lint) [ $# -ge 1 ] || usage; cmd_lint "$1" ;;
     *) usage ;;

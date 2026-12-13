@@ -30,6 +30,9 @@ PL="$SCRIPT_DIR/premise-lint.sh"
 # shellcheck source=skills/mstack-run/scripts/lib.sh
 # shellcheck disable=SC1091  # resolved at runtime; lib.sh ships alongside
 . "$SCRIPT_DIR/lib.sh"
+# shellcheck source=skills/mstack-run/scripts/fixtures/plan-path.bash
+# shellcheck disable=SC1091  # sourced fixture is not a standalone .sh input
+. "$SCRIPT_DIR/fixtures/plan-path.bash"
 
 CLEAN=()
 cleanup() { [ "${#CLEAN[@]}" -gt 0 ] && rm -rf "${CLEAN[@]}"; }
@@ -551,5 +554,13 @@ out="$(run_pl 019)"
 has_re 'CITED-OK +AC1' "$out" \
   || fail "a path cited by its tail must still resolve and count as a citation: $out"
 ok "a tail-form path citation resolves and is not filtered as implausible"
+
+check_linked_premise() {
+  local out rel='docs/plans/010-baseline.md'
+  out="$(run_pl "$1/$rel")" || fail "linked plan lint failed: $out"
+  grep -Fxq "premise-lint: $rel" <<< "$out" || fail "linked plan lint used the wrong path: $out"
+}
+with_plan_dir_link "$TMP" "$TMP-link" check_linked_premise || exit 1
+ok 'linked plan lint reports its repo-relative path'
 
 echo "[premise-lint-smoke] all $PASSED checks passed"

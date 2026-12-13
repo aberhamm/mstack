@@ -87,29 +87,23 @@ usage() {
 
 # --- Path resolution -------------------------------------------------------
 
-# _plan_relpath <arg>: print the repo-relative path of the target plan. Accepts
-# a direct file path (existing) or a plan id/name/ref. Returns nonzero on
-# failure.
-_plan_relpath() {
-  local arg="$1" root abs out id
-  root="$(repo_root)"
-  if [ -f "$arg" ]; then
-    abs="$(cd "$(dirname "$arg")" && pwd -P)/$(basename "$arg")"
-    printf '%s\n' "${abs#"$root"/}"
-    return 0
-  fi
-  out="$(resolve_plan_ref "$arg")" || return 1
-  id="${out%% *}"
-  plan_file_for_id "$id"
+# _inside_target <arg>: print a repository-relative plan path (or die).
+_inside_target() {
+  local rel
+  rel="$(plan_relpath "$1")" || die "cannot resolve plan: $1"
+  case "$rel" in
+    /*|[A-Za-z]:[\\/]*|\\\\*) die "plan is not in this repository: $rel" ;;
+  esac
+  printf '%s\n' "$rel"
 }
 
 # _read_target <arg>: print an absolute, readable plan path (or die).
 _read_target() {
   local arg="$1" root rel
   root="$(repo_root)"
-  rel="$(_plan_relpath "$arg")" || die "cannot resolve plan: $arg"
+  rel="$(plan_relpath "$arg")" || die "cannot resolve plan: $arg"
   local abs
-  case "$rel" in /*|[A-Za-z]:[\\/]*) abs="$rel" ;; *) abs="$root/$rel" ;; esac
+  case "$rel" in /*|[A-Za-z]:[\\/]*|\\\\*) abs="$rel" ;; *) abs="$root/$rel" ;; esac
   [ -f "$abs" ] || die "plan file not found: $abs"
   printf '%s\n' "$abs"
 }
@@ -300,7 +294,7 @@ EOF
 cmd_assert_no_downgrade() {
   local arg="$1" root rel abs head_file
   root="$(repo_root)"
-  rel="$(_plan_relpath "$arg")" || die "cannot resolve plan: $arg"
+  rel="$(_inside_target "$arg")" || exit 1
   abs="$root/$rel"
   [ -f "$abs" ] || die "working-tree plan not found: $abs"
 
@@ -336,7 +330,7 @@ cmd_assert_no_downgrade() {
 cmd_assert_committed() {
   local arg="$1" root rel abs entries dirty
   root="$(repo_root)"
-  rel="$(_plan_relpath "$arg")" || die "cannot resolve plan: $arg"
+  rel="$(_inside_target "$arg")" || exit 1
   abs="$root/$rel"
   [ -f "$abs" ] || die "plan file not found: $abs"
 
@@ -378,7 +372,7 @@ cmd_assert_committed() {
 cmd_assert_work_committed() {
   local arg="$1" root rel abs id id_num baseline cur line stray=""
   root="$(repo_root)"
-  rel="$(_plan_relpath "$arg")" || die "cannot resolve plan: $arg"
+  rel="$(_inside_target "$arg")" || exit 1
   abs="$root/$rel"
   [ -f "$abs" ] || die "plan file not found: $abs"
   id="$(fm_get "$abs" id 2>/dev/null || true)"
@@ -523,16 +517,15 @@ cmd_plan_authored() {
   tpl="$SCRIPT_DIR/../plan-template.md"
 
   root="$(repo_root)"
-  rel="$(_plan_relpath "$arg" 2>/dev/null)" || {
+  rel="$(plan_relpath "$arg" 2>/dev/null)" || {
     echo "authored: cannot resolve plan ref '$arg' — cannot tell, so treat as authored"
     exit 0
   }
-  # A direct path outside the repo comes back already absolute (nothing to
-  # strip), so do not re-root it — callers legitimately probe plan files in
-  # another repo or a temp dir.
+  # Keep outside paths absolute: callers also probe plans in other repos
+  # and temporary directories.
   case "$rel" in
-    /*) abs="$rel" ;;
-    *)  abs="$root/$rel" ;;
+    /*|[A-Za-z]:[\\/]*|\\\\*) abs="$rel" ;;
+    *) abs="$root/$rel" ;;
   esac
   if [ ! -r "$abs" ]; then
     echo "authored: $rel is unreadable — cannot tell, so treat as authored"
@@ -593,7 +586,7 @@ cmd_record() {
 
   local root rel abs
   root="$(repo_root)"
-  rel="$(_plan_relpath "$arg")" || die "cannot resolve plan: $arg"
+  rel="$(_inside_target "$arg")" || exit 1
   abs="$root/$rel"
   [ -f "$abs" ] || die "plan file not found: $abs"
 
@@ -726,7 +719,7 @@ cmd_backfill() {
   [ -n "${1:-}" ] || usage "backfill <plan> | --all"
   local root rel abs
   root="$(repo_root)"
-  rel="$(_plan_relpath "$1")" || die "cannot resolve plan: $1"
+  rel="$(_inside_target "$1")" || exit 1
   abs="$root/$rel"
   _backfill_one "$abs"
 }
@@ -1182,6 +1175,7 @@ main() {
   local target
   [ -n "$cmd" ] || usage
   shift
+  repo_root >/dev/null
   case "$cmd" in
     required)
       [ $# -ge 1 ] || usage "required <plan>"

@@ -25,6 +25,9 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 VL="$SCRIPT_DIR/verify-lint.sh"
 # shellcheck source=skills/mstack-run/scripts/lib.sh
 . "$SCRIPT_DIR/lib.sh"
+# shellcheck source=skills/mstack-run/scripts/fixtures/plan-path.bash
+# shellcheck disable=SC1091  # sourced fixture is not a standalone .sh input
+. "$SCRIPT_DIR/fixtures/plan-path.bash"
 
 CLEAN=()
 cleanup() { [ "${#CLEAN[@]}" -gt 0 ] && rm -rf "${CLEAN[@]}"; }
@@ -67,6 +70,14 @@ P="$(mkplan 902 '[cmd] `test -f README.md`')"
 grep -q 'OK ' < <(run_vl "$P") || fail "working check should be OK"
 [ "$(rc_vl "$P")" -eq 0 ] || fail "working check should exit 0"
 ok "a working check is OK (exit 0)"
+
+check_linked_verify() {
+  local out rel='docs/plans/902-p.md'
+  out="$(run_vl "$1/$rel")" || fail "linked plan probe failed: $out"
+  grep -Fxq "verify-lint: $rel" <<< "$out" || fail "linked plan probe used the wrong path: $out"
+}
+with_plan_dir_link "$TMP" "$TMP-link" check_linked_verify || exit 1
+ok 'linked plan probe reports its repo-relative path'
 
 # --- 2. Composite command survives the [assert] split ----------------------
 # The pipe lives INSIDE $(...); splitting on it would chop a valid command in

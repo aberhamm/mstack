@@ -10,6 +10,9 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=skills/mstack-run/scripts/lib.sh
 source "$SCRIPT_DIR/lib.sh"
+# shellcheck source=skills/mstack-run/scripts/fixtures/plan-path.bash
+# shellcheck disable=SC1091  # sourced fixture is not a standalone .sh input
+source "$SCRIPT_DIR/fixtures/plan-path.bash"
 
 fail() {
   echo "[plan-ref-smoke] FAIL: $*" >&2
@@ -168,6 +171,18 @@ echo "[plan-ref-smoke] resolve_plan_ref 03 -> $out (bare-ID normalization, not a
     '071: Exact title' '072: Part and title' >"$fixture/expected-err"
   cmp -s "$fixture/expected-err" "$fixture/err" || fail "ambiguous stderr differs: $(<"$fixture/err")"
 
+  : > "$launches"
+  (
+    _MSTACK_REPO_ROOT=""
+    repo_root >/dev/null
+    [ "$(plan_relpath "$pdir/059-distinct.md")" = "$pdir/059-distinct.md" ] || fail 'plan_relpath did not resolve the fixture path'
+  )
+  git_count=0
+  while IFS= read -r tool; do
+    if [ "$tool" = git ]; then git_count=$((git_count + 1)); fi
+  done < "$launches"
+  [ "$git_count" -eq 2 ] || fail "path resolution launched Git $git_count times, expected 2"
+
   rm -- "$pdir"/archive/*.md
   rmdir "$pdir/archive"
   for wanted in 1 0; do
@@ -181,6 +196,44 @@ echo "[plan-ref-smoke] resolve_plan_ref 03 -> $out (bare-ID normalization, not a
     if [ "$wanted" -eq 1 ]; then rm -- "$pdir"/*.md; fi
   done
   echo '[plan-ref-smoke] fixture behavior and launch bounds passed'
+)
+
+(
+  fixture="$(mktemp -d "${TMPDIR:-/tmp}/plan-relpath-fixture-XXXXXX")"
+  trap 'rm -rf -- "$fixture"' EXIT
+  mkdir -p "$fixture/repo/docs/plans" "$fixture/other"
+  git -C "$fixture/repo" init -q
+  git -C "$fixture/other" init -q
+  rel='docs/plans/801-path.md'
+  printf '%s\n' --- 'id: 801' 'title: Plan path' --- > "$fixture/repo/$rel"
+  touch "$fixture/repo/root plan.md" "$fixture/external plan.md" "$fixture/other/other plan.md"
+
+  # Invoked by with_plan_dir_link.
+  # shellcheck disable=SC2329
+  check_linked_paths() {
+    local linked="$1" arg expected resolved
+    local -a args
+    cd "$linked"
+    _MSTACK_REPO_ROOT=""
+    repo_root >/dev/null
+    expected="$(plan_file_for_id 801)"
+    args=("$rel" "$linked/$rel" "$fixture/repo/$rel")
+    if [[ "$OSTYPE" == msys* ]]; then args+=("$(cygpath -m "$linked/$rel")" "$(cygpath -w "$linked/$rel")"); fi
+    for arg in "${args[@]}"; do
+      [ "$(plan_relpath "$arg")" = "$expected" ] || fail "unexpected repo path for $arg"
+    done
+    [ "$(plan_relpath 801)" = "$expected" ] || fail 'numeric plan ID stopped resolving'
+    [ "$(plan_relpath 'root plan.md')" = 'root plan.md' ] || fail 'empty Git prefix did not resolve'
+    cd docs
+    [ "$(plan_relpath plans/801-path.md)" = "$expected" ] || fail 'plan path from a subdirectory did not resolve'
+    for arg in "$fixture/external plan.md" "$fixture/other/other plan.md"; do
+      resolved="$(plan_relpath "$arg")" || fail "could not resolve external file: $arg"
+      case "$resolved" in /*|[A-Za-z]:[\\/]*) ;; *) fail "external path is not absolute: $resolved" ;; esac
+      [ "$resolved" -ef "$arg" ] || fail "external path did not identify $arg: $resolved"
+    done
+  }
+  with_plan_dir_link "$fixture/repo" "$fixture/linked" check_linked_paths
+  echo '[plan-ref-smoke] linked, root-level, nested, ID, and external paths passed'
 )
 
 echo "[plan-ref-smoke] ok"

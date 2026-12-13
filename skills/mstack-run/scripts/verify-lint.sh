@@ -263,8 +263,8 @@ _unknown_flags() {
 cmd_probe() {
   local arg="$1" root rel abs
   root="$(repo_root)"
-  rel="$(_plan_relpath_vl "$arg")" || die "cannot resolve plan: $arg"
-  case "$rel" in /*|[A-Za-z]:[\\/]*) abs="$rel" ;; *) abs="$root/$rel" ;; esac
+  rel="$(plan_relpath "$arg")" || die "cannot resolve plan: $arg"
+  case "$rel" in /*|[A-Za-z]:[\\/]*|\\\\*) abs="$rel" ;; *) abs="$root/$rel" ;; esac
   [ -r "$abs" ] || die "plan file not readable: $abs"
 
   local broken=0 total=0 probed=0 pending=0 line kind body reason n missing
@@ -455,24 +455,11 @@ cmd_probe() {
   exit 0
 }
 
-# Local plan resolution (verify-lint does not need review-gate's machinery).
-_plan_relpath_vl() {
-  local arg="$1" root abs out id
-  root="$(repo_root)"
-  if [ -f "$arg" ]; then
-    abs="$(cd "$(dirname "$arg")" && pwd)/$(basename "$arg")"
-    printf '%s\n' "${abs#"$root"/}"
-    return 0
-  fi
-  out="$(resolve_plan_ref "$arg")" || return 1
-  id="${out%% *}"
-  plan_file_for_id "$id"
-}
-
 main() {
   local cmd="${1:-}"
   [ -n "$cmd" ] || usage
   shift
+  repo_root >/dev/null
   case "$cmd" in
     probe) [ $# -ge 1 ] || usage; cmd_probe "$1" ;;
     *) usage ;;

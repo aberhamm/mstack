@@ -17,6 +17,9 @@ FIX="$SCRIPT_DIR/fixtures/review-gate"
 
 # shellcheck source=skills/mstack-run/scripts/lib.sh
 . "$SCRIPT_DIR/lib.sh"
+# shellcheck source=skills/mstack-run/scripts/fixtures/plan-path.bash
+# shellcheck disable=SC1091  # sourced fixture is not a standalone .sh input
+. "$SCRIPT_DIR/fixtures/plan-path.bash"
 
 # Some checks run in subshells (cwd must be the temp repo), so track the pass
 # count through a file rather than a shell variable that a subshell would drop.
@@ -74,6 +77,86 @@ cp "$FIX/all-recorded.md" "$PATH_TMP/approved plan.md"
   run_rc "$EXIT_GATE_NOT_COMPLETABLE" "external unrecorded plan still fails closed" \
     assert-completable "$FIX/required-unrecorded.md"
 )
+
+# Reproduce a shell reporting backslash paths without requiring omp. On
+# POSIX, keep plain pwd usable for filesystem access; the old resolver
+# still fails because it asks pwd -P for a path to strip.
+(
+  cd "$PATH_TMP"
+  git init -q
+  git config user.email smoke@example.com
+  git config user.name smoke
+  mkdir -p docs/plans .mstack
+  rel='docs/plans/approved plan.md'
+  abs="$PWD/$rel"
+  cp 'approved plan.md' "$rel"
+  printf '\n.mstack/\n' >> .git/info/exclude
+  : > .mstack/pre-dirty-903.txt
+  git add -- "$rel" 'approved plan.md'
+  git commit -qm 'path baseline'
+
+  # Invoked in the child Bash processing the plan argument.
+  # shellcheck disable=SC2329
+  pwd() {
+    if [[ "$OSTYPE" == msys* ]]; then
+      cygpath -w "$(builtin pwd "$@")"
+    elif [ "${1:-}" = '-P' ]; then
+      builtin pwd "$@" | tr / "\\\\"
+    else
+      builtin pwd "$@"
+    fi
+  }
+  export -f pwd
+  for arg in "$rel" "$abs"; do
+    bash "$RG" assert-committed "$arg" || fail "backslash pwd: assert-committed $arg"
+    bash "$RG" assert-work-committed "$arg" || fail "backslash pwd: assert-work-committed $arg"
+    bash "$RG" assert-no-downgrade "$arg" || fail "backslash pwd: assert-no-downgrade $arg"
+  done
+  for arg in "$rel" "$abs"; do
+    bash "$RG" record "$arg" eng approved smoke || fail "backslash pwd: record $arg"
+  done
+  ok 'review commands accept relative and absolute paths with backslash pwd'
+)
+
+check_linked_review() {
+  local link="$1" rel='docs/plans/approved plan.md' arg subcommand out rc
+  local -a args
+  cd "$link"
+  # The backslash-pwd case recorded a verdict. Restore just the fixture plan
+  # before checking the clean-tree commands through the link. Checkout also
+  # restores the committed mode, which `record`'s rewrite does not keep where
+  # Git tracks modes (WSL, Linux, macOS).
+  git checkout -q HEAD -- "$rel"
+  args=("$rel" "$link/$rel")
+  if [[ "$OSTYPE" == msys* ]]; then args+=("$(cygpath -m "$link/$rel")"); fi
+  for arg in "${args[@]}"; do
+    run_rc 0 "assert-committed through link: $arg" assert-committed "$arg"
+    run_rc 0 "assert-work-committed through link: $arg" assert-work-committed "$arg"
+    run_rc 0 "assert-no-downgrade through link: $arg" assert-no-downgrade "$arg"
+    run_rc 0 "backfill through link: $arg" backfill "$arg"
+  done
+  for arg in "${args[@]}"; do
+    out="$(bash "$RG" record "$arg" eng approved smoke)" || fail "record through link: $arg: $out"
+    [ "$out" = "recorded: eng=approved on $rel" ] || fail "record used the wrong path: $out"
+  done
+  run_rc 0 'record through link is readable from the repository' cleared "$rel" eng
+
+  for subcommand in record assert-committed assert-work-committed assert-no-downgrade backfill; do
+    args=("$subcommand" "$outside_plan")
+    [ "$subcommand" != record ] || args+=(eng approved smoke)
+    rc=0
+    out="$(bash "$RG" "${args[@]}" 2>&1)" || rc=$?
+    [ "$rc" -ne 0 ] && [[ "$out" == 'error: plan is not in this repository: '* ]] \
+      || fail "$subcommand accepted or misdiagnosed an outside plan: $out"
+  done
+  cmp -s "$outside_plan" 'approved plan.md' || fail 'record changed the outside plan'
+  ok 'inside-only review commands reject outside plans without changing them'
+}
+OUTSIDE_TMP="$(mktemp -d "${TMPDIR:-/tmp}/review-gate-outside-XXXXXX")"
+CLEAN+=("$OUTSIDE_TMP")
+outside_plan="$OUTSIDE_TMP/approved plan.md"
+cp "$FIX/all-recorded.md" "$outside_plan"
+with_plan_dir_link "$PATH_TMP" "$PATH_TMP-link" check_linked_review
 
 # --- Hook self-refresh -----------------------------------------------------
 
