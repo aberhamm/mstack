@@ -1,14 +1,16 @@
 ---
 id: 105
 title: find why mstack scripts run so slowly on Windows
-status: blocked
+status: pending
 blocked-by: []
 priority:
 goal: find-why-mstack-scripts-run-so-slowly-on-windows
 allows-migrations: false
-needs-review: eng
+needs-review: none
 review-required: eng
 created: 2026-12-13
+reviews:
+  - type=eng verdict=approved date=2026-12-13 by=plan-eng-review
 ---
 
 ## Plain-English Summary
@@ -17,11 +19,13 @@ On a Windows laptop under Git Bash, mstack's helper scripts take minutes for
 work that should take seconds, and most of that time is spent waiting rather
 than computing. Measured on 2026-12-12/13 from the mstack checkout:
 `review-gate.sh required 999` took 103 s (7 s user, 21 s sys) and
-`review-gate.sh required 047` took 162 s (12 s user, 34 s sys); the pre-commit
-smoke suite took 232 s inside `git commit` against 84 s run directly, and one
-commit hit the 300 s deadline. The outcome: a measured explanation of where the
-time goes, the plan-lookup hot path rewritten so its process count no longer
-grows with the number of plans, and before/after timings recorded.
+`review-gate.sh required 047` took 162 s (12 s user, 34 s sys). Separately,
+the pre-commit smoke suite took 232 s inside `git commit` against 84 s run
+directly, and one commit hit the 300 s deadline; that suite runs in a WSL
+snapshot, not in Git Bash, so it is measured here but not fixed. The outcome:
+a measured explanation of where the time goes on both paths, the plan-lookup
+hot path rewritten so its process count no longer grows with the number of
+plans, and before/after timings recorded.
 
 **What changes in the code:** A small benchmark script measures what one
 process launch costs on the machine. The plan lookup in `lib.sh`
@@ -55,29 +59,47 @@ oracle, so be specific):
 - [ ] `skills/mstack-run/scripts/fork-bench.sh` exists, is executable
       (`100755` in git), and prints, one per line, the average milliseconds
       per operation for: a bash command substitution of a builtin
-      (`x=$(true)`), an external exec (`/usr/bin/true` or `command -p true`),
-      one `awk` run over a plan file, and one `git rev-parse HEAD`. It takes
-      an optional iteration count (default 20) and exits 0.
-- [ ] `plan_file_for_id` and `resolve_plan_ref` launch a bounded number of
-      `awk` processes per call regardless of how many plans exist: at most 2
-      `awk` invocations per call with 60 fixture plan files, counted by a
-      `PATH` shim in the smoke test.
-- [ ] `normalize_id` returns its result without a command substitution at
-      the call sites inside `plan_file_for_id` and `resolve_plan_ref` (bash
-      arithmetic `$((10#$id))` or parameter expansion), still mapping `007`
-      to `7` and `000` to `0`.
+      (`x=$(true)`), an external exec of `/usr/bin/true` (never
+      `command -p true`, which runs the builtin), one `awk` run over a plan
+      file, and one `git rev-parse HEAD`. It times with
+      `TIMEFORMAT=%R; time { …; }` (no `EPOCHREALTIME`, no `date +%N`, so it
+      runs on bash 3.2 and macOS). It takes an optional iteration count
+      (default 20) and exits 0.
+- [ ] With a non-empty plan list, `plan_file_for_id` and `resolve_plan_ref`
+      each launch exactly one `awk` per call on the numeric, not-found and
+      unique-match paths, and at most one `git`, counted by `PATH` shims in
+      the smoke test. A count of 0 fails: it means the shim was bypassed.
+      Shims also count `tr`, `basename`, `head` and `grep`, and the total
+      launch count per call is identical with 5 and with 60 fixture plans.
+      The ambiguous-match error path is exempt: it keeps calling
+      `plan_label` once per candidate so its stderr stays byte-identical.
+- [ ] The ID normalization at the call sites inside `plan_file_for_id` and
+      `resolve_plan_ref` uses the existing leading-zero strip loop inlined
+      (no command substitution, no `$((10#…))`), still mapping `007` to `7`,
+      `000` to `0`, and non-numeric IDs to themselves.
 - [ ] Observable behavior of `plan_file_for_id`, `plan_title`, `plan_label`
       and `resolve_plan_ref` is unchanged: same stdout, same exit codes
       (`EXIT_REF_NOT_FOUND`, `EXIT_REF_AMBIGUOUS`), same ambiguous-match
       stderr, same active-before-archive precedence when an ID exists in
-      both. `plan-ref-smoke.sh` passes unmodified.
-- [ ] Plan files without frontmatter, with an empty `id:`, with CRLF line
-      endings, or with `id:` appearing after the closing `---` are handled
-      exactly as before (skipped, or matched only from the frontmatter).
+      both, exact slug/title matches still beating whole-token matches.
+      The existing cases in `plan-ref-smoke.sh` stay unchanged and pass.
+- [ ] Plan files without frontmatter, with an empty `id:`, with an empty
+      `title:`, with CRLF line endings, with frontmatter that never closes,
+      or with a second `---` block in the body containing `id:` (as in
+      `archive/007-web-search-testing-recommendations.md`) are handled
+      exactly as before. The edge-case fixtures pass under both Git Bash's
+      awk and mawk (WSL Ubuntu's default awk, which the pre-commit hook uses).
+- [ ] A plans dir with no `archive/` subdirectory, and a plans dir with no
+      `*.md` files, work as before: no awk warning on stderr, and awk never
+      reads stdin (the pre-push hook calls `plan_file_for_id` inside its
+      ref-reading loop, review-gate.sh:1146).
 - [ ] `docs/rules/development-commands-detail.md`'s Windows note states the
       measured per-launch costs from `fork-bench.sh` on this laptop, the
       cause found in Task 2 (or "not determined" with what was ruled out),
-      and the before/after wall time of `review-gate.sh required 047`.
+      the before/after wall time of `review-gate.sh required 047`, and the
+      measured pre-commit hook phases from Task 2. It attributes the
+      in-hook slowdown only to what those phase timings show, not to Git
+      Bash launch cost.
 
 ## Design
 
@@ -93,28 +115,72 @@ antivirus exclusions, or ask IT for them; it records what it measured. If
 the user has an exclusion already, it may be measured, not created.
 
 **Fix: one awk pass over all plans.** Add a lib helper, for example
-`_plan_index`, that runs a single `awk` over `"$pdir"/*.md "$pdir"/archive/*.md`
-and prints one line per plan with frontmatter: path, id, title, and the
-lowercased slug and title (awk `tolower`), tab-separated. It applies the same
-frontmatter rules as `fm_get`, reset per file with `FNR == 1`: a line matching
-`^---[[:space:]]*$` opens and then closes the block, the key must start the
-line, and trailing whitespace is trimmed. `[[:space:]]` already covers `\r`,
-which is how `fm_get` handles CRLF files today; match that, do not improve
-on it. Active files come before archive files, matching the current glob
-order, because `plan_file_for_id` returns the first match. `plan_file_for_id`
-and `resolve_plan_ref` then loop over that output with
-`while IFS=$'\t' read -r` and pure-bash comparisons. No bash 4 features:
-the scripts also run on macOS's bash 3.2, so no `${var,,}`; the lowercase
-fields come from awk. `_ref_whole_token_match` uses `${haystack//-/ }`
-instead of `$(echo | tr)`. `normalize_id` stays a function for other
-callers; the two hot loops normalize inline, using `$((10#$id))` only when
-the id is all digits and the existing leading-zero strip loop otherwise
-(today's `normalize_id` accepts any string).
+`_plan_index [ref]`. It first builds the file list in bash: loop over
+`"$pdir"/*.md "$pdir"/archive/*.md` and keep each entry that passes
+`[ -f "$f" ]` (a builtin, no launch), exactly as today's loops skip unmatched
+globs. If the list is empty it prints nothing and runs no awk; awk with no
+file operands would read stdin, which inside the pre-push hook's ref loop
+(review-gate.sh:1146) is the ref list. Otherwise it runs a single `awk` over
+the list and prints one record per plan whose frontmatter `id:` is non-empty
+(plans without one are skipped, as today): path, id, lowercased slug and
+lowercased title (awk `tolower`), separated by `\037` (`OFS="\037"`). Do not
+use tab: tab is IFS whitespace, so `read` merges runs of tabs and an empty
+title would shift the slug into the title field. No raw title field: only
+matching reads the index, and `plan_title`/`plan_label` keep reading the
+title through `fm_get`, so their output is unchanged. The path is the list
+entry as given, so `${f#"$root"/}` strips it as today. The slug is the
+filename without its directory and `.md` suffix, cut through the first `-`
+(unchanged when there is no `-`), matching `${base#*-}`.
 
-A tab inside a title would shift the fields, so awk replaces tabs in both
-title fields with spaces. Only matching uses those fields: `plan_title` and
-`plan_label` keep reading the title through `fm_get`, so their output is
-unchanged.
+When `ref` is given, awk also lowercases it, passed in the environment and
+read via `ENVIRON` (not `-v`, which processes backslash escapes), and prints
+it as the first record with an empty path field. Plan fields and the ref
+then go through the same `tolower`, and the `tr` launch in
+`resolve_plan_ref` (lib.sh:562) goes away. With an empty file list there is
+no candidate, so the ref needs no lowering.
+
+The awk program is POSIX awk only; it must behave the same under Git Bash's
+awk, mawk (WSL Ubuntu's default, which the pre-commit hook's smoke run uses)
+and macOS's BWK awk. So no `BEGINFILE`/`ENDFILE`/`nextfile`. It keeps
+per-file state reset at `FNR == 1`, prints the previous file's record at
+`FNR == 1` (when `NR > 1`) and in `END`, and after the closing fence ignores
+the rest of the file with a state flag. Do not copy `fm_get`'s `exit`: that
+would stop the whole run after the first file. Because the record is printed
+at the file boundary, not at the closing fence, a file whose frontmatter
+never closes still gets its record, as `fm_get` reads such files today.
+
+It applies the same frontmatter rules as `fm_get`: the first line matching
+`^---[[:space:]]*$` opens the block, the second closes it, the key must start
+the line, the first match wins, and trailing whitespace is trimmed.
+`[[:space:]]` already covers `\r`, which is how `fm_get` handles CRLF files
+today; match that, do not improve on it. A later `---` block in the body,
+such as the one containing `id: 1` in
+`archive/007-web-search-testing-recommendations.md`, is never read. Active
+files come before archive files, matching the current glob order, because
+`plan_file_for_id` returns the first match.
+
+`plan_file_for_id` and `resolve_plan_ref` read that output with
+`while IFS=$'\037' read -r …; do …; done < <(_plan_index …)`, never
+`_plan_index | while`: bash 3.2 has no `lastpipe`, so a piped loop runs in a
+subshell, where `return` and the `exact_list`/`token_list` accumulators
+(lib.sh:578, :583) would be lost. Comparisons are pure bash. No bash 4
+features: the scripts also run on macOS's bash 3.2, so no `${var,,}`; the
+lowercase fields come from awk. `_ref_whole_token_match` uses
+`${haystack//-/ }` instead of `$(echo | tr)`. `normalize_id` stays a
+function for other callers; the two hot loops normalize inline with the same
+leading-zero strip loop (parameter expansion only), so results match today
+exactly, including non-numeric IDs.
+
+**Prime the repo-root cache.** `repo_root` caches in `_MSTACK_REPO_ROOT`,
+but `plan_file_for_id` calls it through `$(plans_dir)` and `$(repo_root)`
+(lib.sh:442-444), so the cache is set inside a subshell and thrown away,
+costing two `git` runs per lookup. Both hot functions call
+`repo_root >/dev/null` in the current shell first, so the later
+substitutions inherit the cached value and run no `git`.
+
+The ambiguous-match path keeps calling `plan_label` once per candidate; it
+is an error path, so its extra launches are accepted and its stderr stays
+byte-identical.
 
 **Files expected to change:**
 
@@ -130,8 +196,8 @@ unchanged.
 
 **Out of scope:**
 
-- Other per-line forks (`kv_get` in `review-gate.sh` `_type_cleared`,
-  `repo_root` called via `$(...)`, which discards its cache). List them with
+- Other per-line forks (`kv_get` in `review-gate.sh` `_type_cleared`, and
+  `$(repo_root)` callers outside the two hot functions). List them with
   rough launch counts in Implementation Notes as follow-up candidates; do not
   rewrite them here.
 - The CRLF line endings that break sourcing the installed scripts (plan 101's
@@ -139,27 +205,57 @@ unchanged.
 - Rewriting scripts in another language, or adding a cache file of plan
   metadata under `.mstack/`.
 - Any change to antivirus, Defender, EDR or other security configuration.
-- Raising the 300 s hook deadline.
+- Raising the 300 s hook deadline, or changing how the pre-commit hook
+  builds and runs its WSL snapshot. Task 2 measures that path; fixing it is
+  a separate plan.
 
 ## Tasks
 
 1. Write `fork-bench.sh` (sourcing nothing from `lib.sh`; plain bash) and
    `git add --chmod=+x` it.
-2. Run `bash skills/mstack-run/scripts/fork-bench.sh 20` in Git Bash and in
-   WSL on this laptop; record both outputs in Implementation Notes. Time
-   `review-gate.sh required 047` in Git Bash (`time`) as the "before" figure.
+2. Measure, recording every figure in Implementation Notes:
+   - `bash skills/mstack-run/scripts/fork-bench.sh 20` in Git Bash, and in
+     WSL from a copy of the checkout on the Linux filesystem (not `/mnt/c`,
+     whose cross-filesystem access and `git` ownership checks would distort
+     the awk and `git` figures).
+   - `review-gate.sh required 047` in Git Bash (`time`) as the "before"
+     figure.
+   - The pre-commit hook phases on Windows: `wsl.exe -e true` start-up; the
+     snapshot steps from `.githooks/pre-commit` (the `git clone` and the
+     `tar` copy) run by hand into a scratch dir under WSL `/tmp`; and
+     `repo-smoke.sh` started directly in that snapshot. Compare their sum
+     with the hook's wall time inside the implementation commit
+     (`time git commit …`; it runs the hook because `lib.sh` is staged).
+     Delete the scratch dir afterwards.
 3. Add `_plan_index` and rewrite `plan_file_for_id`, `resolve_plan_ref` and
    `_ref_whole_token_match` as described in Design.
-4. Extend `plan-ref-smoke.sh`: a fixture repo with 60 plan files and a
-   `PATH` shim `awk` that appends to a counter file before exec'ing the real
-   `awk`; assert at most 2 invocations for `plan_file_for_id 59`, for an
-   unknown ID, and for a name-fragment `resolve_plan_ref`. Add fixtures for
-   no frontmatter, empty `id:`, CRLF frontmatter, `id:` after the closing
-   `---`, and the same ID in active and archive (active wins).
+4. Extend `plan-ref-smoke.sh`, leaving its existing cases unchanged. Add a
+   fixture repo (a temp git repo with `docs/plans/` and `docs/plans/archive/`)
+   and `PATH` shims for `awk`, `git`, `tr`, `basename`, `head` and `grep`
+   that each append their name to a counter file before exec'ing the real
+   command. With 60 plan files, assert exactly one `awk` and at most one
+   `git` for `plan_file_for_id 59`, for an unknown ID, and for a unique
+   name-fragment `resolve_plan_ref`; then rerun those calls with 5 plan files
+   and assert the same total count per call. Add fixture cases for:
+   - no frontmatter, empty `id:`, empty `title:`, CRLF frontmatter,
+     frontmatter that never closes, and a file whose frontmatter has no
+     `id:` but whose body has a second `---` block containing `id:`;
+   - the same ID in active and archive (active wins; `resolve_plan_ref`
+     reports `active`), and an archive-only ID (reports `archived`);
+   - an exact slug or title match beating a whole-token match on another
+     plan;
+   - an ambiguous fragment: exit `EXIT_REF_AMBIGUOUS` and the exact stderr
+     lines (header plus one `NNN: Title` per candidate);
+   - a plans dir with no `archive/` and a plans dir with no `*.md`: lookup
+     returns not-found, stderr is empty, no `awk` runs, and stdin is left
+     unread (pipe a known line into the call and read it back afterwards).
+   Run the edge-case fixtures under mawk too (in WSL, where `awk` is mawk).
 5. Run `plan-ref-smoke.sh`, then time `review-gate.sh required 047` again as
    the "after" figure.
 6. Update the Windows note in `docs/rules/development-commands-detail.md`
-   with the measured cause, per-launch costs and before/after timings.
+   with the measured cause, per-launch costs, before/after timings and the
+   hook phase timings, replacing the unexplained "two to three times
+   slower" sentence only with what those timings show.
 
 ## Verification
 
@@ -173,6 +269,7 @@ Checks:
 - [cmd] `bash skills/mstack-run/scripts/pick-next-smoke.sh`
 - [assert] `git ls-files -s skills/mstack-run/scripts/fork-bench.sh` contains `100755`
 - [cmd] `grep -q "per-launch" docs/rules/development-commands-detail.md`
-- [manual] Before/after wall time of `review-gate.sh required 047` on the
-  Windows laptop, recorded in Implementation Notes and the Windows note.
-  Not a gate: timings depend on the machine and its load.
+- [manual] Before/after wall time of `review-gate.sh required 047` and the
+  pre-commit hook phase timings on the Windows laptop, recorded in
+  Implementation Notes and the Windows note. Not a gate: timings depend on
+  the machine and its load.
