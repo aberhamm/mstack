@@ -1,7 +1,7 @@
 ---
 id: 107
 title: make the status dashboard read each plan file once
-status: pending
+status: in-progress
 blocked-by: []
 priority:
 goal: make-the-status-dashboard-read-each-plan-file-once
