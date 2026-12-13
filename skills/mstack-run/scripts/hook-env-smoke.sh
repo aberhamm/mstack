@@ -17,6 +17,8 @@ chmod +x "$outer/skills/mstack-run/scripts/repo-smoke.sh"
 cat > "$outer/skills/mstack-run/scripts/script-mode-smoke.sh" <<'INNER'
 #!/usr/bin/env bash
 set -euo pipefail
+TEST_FIXTURE_ROOT="$(mktemp -d)"
+trap 'rm -rf -- "$TEST_FIXTURE_ROOT"' EXIT
 mkdir -p "$TEST_FIXTURE_ROOT/inner"
 git init -q "$TEST_FIXTURE_ROOT/inner"
 git -C "$TEST_FIXTURE_ROOT/inner" -c user.name=Inner -c user.email=inner@example.invalid commit --allow-empty -qm inner
@@ -26,6 +28,7 @@ if git ls-remote https://example.invalid/fixture.git 2>"$TEST_FIXTURE_ROOT/block
   exit 1
 fi
 grep -q "transport 'https' not allowed" "$TEST_FIXTURE_ROOT/blocked-network.txt"
+[ "$(git -C "$TEST_FIXTURE_ROOT/inner" log -1 --format=%s)" = inner ]
 INNER
 chmod +x "$outer/skills/mstack-run/scripts/script-mode-smoke.sh"
 git -C "$outer" add .
@@ -36,9 +39,15 @@ cp "$outer/.git/config" "$FIXTURE/config.before"
 printf '\n# staged shell change\n' >> "$outer/skills/mstack-run/scripts/script-mode-smoke.sh"
 git -C "$outer" add skills/mstack-run/scripts/script-mode-smoke.sh
 cp "$outer/.git/index" "$FIXTURE/index.before"
-(cd "$outer" && TEST_FIXTURE_ROOT="$FIXTURE" GIT_DIR="$outer/.git" GIT_WORK_TREE="$outer" GIT_INDEX_FILE="$outer/.git/index" bash .githooks/pre-commit)
+hook_output="$(cd "$outer" && GIT_DIR="$outer/.git" GIT_WORK_TREE="$outer" GIT_INDEX_FILE="$outer/.git/index" bash .githooks/pre-commit 2>&1)" || {
+  printf '%s\n' "$hook_output" >&2
+  exit 1
+}
+grep -q '^mstack smoke: script-mode-smoke ok (' <<< "$hook_output" || {
+  echo 'fixture suite did not run' >&2
+  exit 1
+}
 [ "$(git -C "$outer" rev-parse HEAD)" = "$baseline" ]
 cmp "$outer/.git/index" "$FIXTURE/index.before"
 cmp "$outer/.git/config" "$FIXTURE/config.before"
-[ "$(git -C "$FIXTURE/inner" log -1 --format=%s)" = inner ]
 echo '[hook-env-smoke] pass: hook fixture preserved outer HEAD/index/config and denied external Git transport'

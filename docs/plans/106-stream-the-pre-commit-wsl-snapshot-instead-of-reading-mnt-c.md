@@ -1,7 +1,7 @@
 ---
 id: 106
 title: stream the pre-commit WSL snapshot instead of reading /mnt/c
-status: in-progress
+status: done
 blocked-by: []
 priority:
 goal: stream-the-pre-commit-wsl-snapshot-instead-of-reading-mnt-c
@@ -9,6 +9,9 @@ allows-migrations: false
 needs-review: none
 review-required: eng
 created: 2026-12-13
+completed: 2026-12-13
+reviewed: false
+qa: automated
 reviews:
   - type=eng verdict=approved date=2026-12-13 by=plan-eng-review
 ---
@@ -360,3 +363,48 @@ Sequential implementation, no parallelization opportunity.
 - **VERDICT:** ENG reviewed, all findings resolved in the plan; ready to implement.
 
 NO UNRESOLVED DECISIONS
+
+## Implementation Notes
+
+- Git Bash baseline: WSL startup was 14.345 s cold and 0.402 s warm;
+  clone 30.614 s, index copy 0.065 s, working-tree copy 5.306 s, and a
+  standalone pack build 1.774 s. The WSL scratch directory was removed.
+- The suite registry has no snapshot ref dependency beyond `HEAD`. Branch
+  and `origin` references in smoke scripts target their own fixtures.
+- Direct pre-commit invocation with a staged shell change in a temporary
+  index passed all suites in 270.151 s; no implementation commit was made.
+  In a separate instrumented run, pack build took 5.042 s, pack load 0.803 s,
+  and the suites 132.537 s. Neither run used a bypass.
+- A throwaway repository with unborn `HEAD` reached its suite and found the
+  staged script. Replacing the pack input with empty stdin in a throwaway
+  copy produced `fatal: early EOF` and `WSL smoke pack load failed` without
+  running the suite.
+- The Windows detached-worktree fixture exposed a Windows-absolute `.git`
+  pointer that Linux Git cannot resolve. The hook passes the translated Git
+  directory explicitly for the same index and working-file enumeration.
+  The environment fixture makes its child repository inside the snapshot
+  instead of expecting a Git Bash-only environment variable to cross into WSL.
+
+The Windows hook now streams one checked Git pack into WSL instead of cloning
+across `/mnt/c`. The index and working-file copy still use the mounted
+checkout, with explicit Git-directory translation for Windows linked
+worktrees. The unborn-HEAD fixture ran its suite, and truncated input failed
+at pack load without running the suite. Code review (independent reviewer):
+one Medium finding fixed (`hook-env-smoke.sh` now requires the fixture
+suite's success line in the hook output), one Low message fix applied.
+
+**Files changed:**
+
+- `skills/mstack-run/hooks/pre-commit` (modified)
+- `.githooks/pre-commit` (modified)
+- `skills/mstack-run/scripts/hook-env-smoke.sh` (modified)
+- `CHANGELOG.md` (modified)
+- `docs/rules/development-commands-detail.md` (modified)
+- `docs/plans/106-stream-the-pre-commit-wsl-snapshot-instead-of-reading-mnt-c.md` (modified)
+
+**Implementation commit through the hook (Task 5):** a real `git commit` from
+Git Bash on this laptop, staging the shipped hook and `hook-env-smoke.sh`,
+ran all 22 suites through the hook and finished in 60.6 s wall time, with no
+bypass (before this change the same kind of commit hit the 300 s limit).
+
+**Commit:** c741f81 perf(mstack-run): stream the pre-commit WSL snapshot as one Git pack

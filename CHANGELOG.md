@@ -202,6 +202,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
   delegation for implementation is now mandated rather than implied.
 
 ### Fixed
+- **Windows pre-commit smoke tests no longer clone across `/mnt/c`.** The hook
+  streams a Git pack into WSL, including staged objects not yet in `HEAD`.
 - **The update check no longer aborts when HOME is not set.** Some agent
   shells do not export HOME, and `mstack-update-check` stopped with
   `HOME: unbound variable` in every skill preamble. With no state directory

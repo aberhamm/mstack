@@ -108,16 +108,33 @@ _mstack_repo_smoke() {
   runner="$root/skills/mstack-run/scripts/repo-smoke.sh"
 
   case "$(uname -s)" in
-    MINGW*|MSYS*|CYGWIN*)
+    MINGW*|MSYS*|CYGWIN*) (
       if ! command -v wsl.exe >/dev/null 2>&1; then
         echo "mstack pre-commit: WSL is required to run smoke suites from Git Bash; bypass deliberately with MSTACK_SKIP_SMOKE=1." >&2
         return 1
       fi
-      local wsl_root
-      wsl_root="$(wsl.exe wslpath -a "$root" 2>&1 | tr -d '\0\r')" || {
-        echo "mstack pre-commit: WSL could not translate the checkout path; bypass deliberately with MSTACK_SKIP_SMOKE=1." >&2
+      local windows_root windows_git_dir pack commit git_vars git_variable
+      windows_root="$(cygpath -aw "$root")" || return 1
+      pack="$(mktemp)" || {
+        echo "mstack pre-commit: could not create WSL smoke pack file." >&2
         return 1
       }
+      trap 'rm -f -- "$pack"' EXIT
+      trap 'exit 130' INT
+      trap 'exit 143' TERM
+      git_vars="$(git rev-parse --local-env-vars)" || return 1
+      while IFS= read -r git_variable; do
+        unset "$git_variable"
+      done <<< "$git_vars"
+      windows_git_dir="$(git rev-parse --absolute-git-dir)" || return 1
+      commit="$(git rev-parse -q --verify HEAD)" || commit=""
+      if ! {
+        if [ -n "$commit" ]; then printf '%s\n' "$commit"; fi
+        git ls-files -s | awk '$1 ~ /^(100644|100755|120000)$/ { print $2 }'
+      } | git pack-objects --revs --stdout -q >"$pack"; then
+        echo "mstack pre-commit: WSL smoke pack build failed." >&2
+        return 1
+      fi
       # Keep cleanup outside timeout, which signals the inner process group.
       output="$(MSYS2_ARG_CONV_EXCL='*' wsl.exe -e bash -lc '
         set -eu
@@ -125,18 +142,36 @@ _mstack_repo_smoke() {
         trap '\''rm -rf -- "$snap"'\'' EXIT
         timeout --kill-after=10 "$2" bash -c '\''
           set -euo pipefail
-          root=$1 snap=$2
+          root=$(wslpath -a "$1") || {
+            echo "mstack pre-commit: WSL could not translate the checkout path; bypass deliberately with MSTACK_SKIP_SMOKE=1." >&2
+            exit 1
+          }
+          snap=$2
+          # A linked worktree gitfile can contain a Windows-absolute path.
+          git_dir=$(wslpath -a "$5") || {
+            echo "mstack pre-commit: WSL could not translate the Git directory path." >&2
+            exit 1
+          }
+          source_git=(git --git-dir="$git_dir" --work-tree="$root")
           while IFS= read -r git_variable; do
             unset "$git_variable"
           done < <(git rev-parse --local-env-vars)
           export GIT_ALLOW_PROTOCOL=file
-          git clone -q --no-checkout --no-hardlinks -c core.hooksPath=/dev/null -- "$root" "$snap"
+          git init -q "$snap"
+          git -C "$snap" index-pack --stdin >/dev/null || {
+            echo "mstack pre-commit: WSL smoke pack load failed." >&2
+            exit 1
+          }
+          if [ -n "$4" ]; then
+            git -C "$snap" update-ref HEAD "$4"
+          fi
+          git -C "$snap" config core.hooksPath /dev/null
           # The mode smoke reads the index, including newly staged scripts.
-          git -C "$root" ls-files -s -z | git -C "$snap" update-index -z --index-info
+          "${source_git[@]}" ls-files -s -z | git -C "$snap" update-index -z --index-info
           cd "$root"
           # Cached paths include working-tree deletions. Copy only existing
           # paths, and never recurse through a path that became a directory.
-          git ls-files -z --deduplicate -co --exclude-standard |
+          "${source_git[@]}" ls-files -z --deduplicate -co --exclude-standard |
             while IFS= read -r -d "" path; do
               if [[ -e "$path" || -L "$path" ]]; then
                 printf "%s\0" "$path"
@@ -145,14 +180,18 @@ _mstack_repo_smoke() {
             tar --create --no-recursion --null --files-from=- |
             tar --extract --directory="$snap"
           cd "$snap"
+          git write-tree >/dev/null || {
+            echo "mstack pre-commit: WSL smoke snapshot is incomplete." >&2
+            exit 1
+          }
           # A timed-out suite can leave its own fixtures behind. Include them
           # in the outer trap without making them part of the working tree.
           export TMPDIR="$snap/.git/smoke-tmp" MSTACK_SKILL_DIR="$snap/skills"
           mkdir -p "$TMPDIR"
           exec bash skills/mstack-run/scripts/repo-smoke.sh ${3:+"$3"}
-        '\'' _ "$1" "$snap" "$3"
-      ' _ "$wsl_root" "$MSTACK_WSL_SMOKE_LIMIT" "$metadata_flag" 2>&1 | tr -d '\0')"
-      status=${PIPESTATUS[0]}
+        '\'' _ "$1" "$snap" "$3" "$4" "$5"
+      ' _ "$windows_root" "$MSTACK_WSL_SMOKE_LIMIT" "$metadata_flag" "$commit" "$windows_git_dir" <"$pack" 2>&1 | tr -d '\0')"
+      status=$?
       if [ "$status" -eq 124 ] || [ "$status" -eq 137 ]; then
         echo "mstack pre-commit: WSL smoke suite exceeded ${MSTACK_WSL_SMOKE_LIMIT} s; bypass deliberately with MSTACK_SKIP_SMOKE=1." >&2
         tail -15 <<< "$output" >&2
@@ -160,7 +199,7 @@ _mstack_repo_smoke() {
       fi
       printf '%s\n' "$output"
       return "$status"
-      ;;
+      ) ;;
     *) bash "$runner" ${metadata_flag:+"$metadata_flag"} ;;
   esac
 }

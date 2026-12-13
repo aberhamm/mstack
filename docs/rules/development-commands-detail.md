@@ -91,6 +91,16 @@ measurement, not the Git Bash per-launch figures above.
 Hook wall time inside `git commit` (plan 105's implementation commit, after
 the lookup optimization, `time git commit`): **81.4 s**, all suites passed.
 
+The Windows hook now streams a Git pack on stdin instead of cloning across
+`/mnt/c`. In a fresh baseline measurement, warm WSL startup took **0.402 s**,
+the old clone **30.614 s**, the index copy **0.065 s**, and the working-tree
+copy **5.306 s**. An instrumented run of the replacement took **5.042 s** to
+build the pack, **0.803 s** to load it, and **132.537 s** to run the suites.
+A separate direct invocation of the uninstrumented hook with a staged shell
+change took **270.151 s** and passed all suites. The measurements came from
+separate runs under differing machine load, so the phase times do not add
+up to the wall time.
+
 **Do not run `./setup` merely to sync the hook** (or for any routine purpose).
 From a development checkout it now links into the configured Skillshare source,
 not `dirname(repo)`, but it also refreshes hooks and may run `skillshare sync`.
