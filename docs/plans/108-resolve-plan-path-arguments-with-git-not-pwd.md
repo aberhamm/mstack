@@ -1,7 +1,7 @@
 ---
 id: 108
 title: resolve plan path arguments with git, not pwd
-status: pending
+status: in-progress
 blocked-by: []
 priority:
 goal: resolve-plan-path-arguments-with-git-not-pwd
