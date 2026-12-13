@@ -38,13 +38,19 @@
 #   0  scan completed (findings are data, not an error)
 #   29 EXIT_SCAN_NOT_GIT — a target path is not a git repository (other targets
 #      are still scanned; their stdout stays complete and valid)
-#   1  a repo's git status was unreadable (fail closed — never a "clean" print)
+#   1  a repo's git status was unreadable (fail closed — never a "clean" print),
+#      or lib.sh could not be loaded (nothing is printed to stdout)
 
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=skills/mstack-run/scripts/lib.sh
-source "$SCRIPT_DIR/lib.sh"
+source "$SCRIPT_DIR/lib.sh" || {
+  # Without -e a failed source would continue and misreport every repo as
+  # git-status-unreadable. Fail on the real cause instead.
+  printf 'wrapup-scan: cannot load %s/lib.sh\n' "$SCRIPT_DIR" >&2
+  exit 1
+}
 
 # Artifact heuristics: untracked files only, matched on the BASENAME. Advisory
 # — a match is a report line, never a deletion. This script is the single

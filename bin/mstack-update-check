@@ -7,7 +7,8 @@
 #
 # Output (one line, or nothing):
 #   UPDATE_AVAILABLE: <detail>  — the installed checkout is behind origin
-#   (nothing)                   — current, disabled, offline, or cooldown
+#   (nothing)                   — current, disabled, offline, cooldown, or no
+#                                 state directory (HOME and overrides unset)
 #
 # Environment overrides (also useful for tests):
 #   MSTACK_DIR                         installed MStack checkout
@@ -20,7 +21,10 @@
 set -euo pipefail
 
 MSTACK_DIR="${MSTACK_DIR:-$(cd "$(dirname "$0")/.." && pwd -P)}"
-STATE_DIR="${MSTACK_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.mstack}}"
+STATE_DIR="${MSTACK_STATE_DIR:-${XDG_STATE_HOME:-${HOME:+$HOME/.mstack}}}"
+# Some agent shells do not export HOME. With no state directory there is no
+# shared cooldown, so skip the check instead of aborting under `set -u`.
+[ -n "$STATE_DIR" ] || exit 0
 CACHE_FILE="$STATE_DIR/last-update-check"
 CURRENT_TTL="${MSTACK_UPDATE_CHECK_TTL:-3600}"              # 1 hour
 UPDATE_TTL="${MSTACK_UPDATE_AVAILABLE_TTL:-43200}"          # 12 hours

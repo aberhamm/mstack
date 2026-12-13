@@ -202,6 +202,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
   delegation for implementation is now mandated rather than implied.
 
 ### Fixed
+- **The update check no longer aborts when HOME is not set.** Some agent
+  shells do not export HOME, and `mstack-update-check` stopped with
+  `HOME: unbound variable` in every skill preamble. With no state directory
+  it now skips the check silently.
+- **`wrapup-scan.sh` reports a missing `lib.sh` as itself.** When the helper
+  library could not be loaded, the scan kept going and reported every repo as
+  `git-status-unreadable`. It now prints `cannot load <dir>/lib.sh` and exits
+  1 without printing a report.
 - **Test collection failures no longer block plans as selector exclusions.**
   Reachability reports failed collection as `UNKNOWN` and not verified;
   a valid empty pytest collection still blocks for existing declared tests.
