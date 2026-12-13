@@ -206,6 +206,20 @@ EXIT_AMENDMENT_UNCHECKED=39
 # pending plan 087's EXIT_PLAN_SATISFIED and must not be taken here.
 EXIT_WAIVER_INVALID=40
 
+# EXIT_PRUNE_NO_REF / EXIT_PRUNE_APPLY_PARTIAL: prune.sh (plan 102).
+# NO_REF: no integration ref resolves (--ref, the local branch named by
+# origin/HEAD, local main, local master), so nothing can be judged integrated;
+# the script lists nothing rather than guess. APPLY_PARTIAL: --apply attempted
+# an action (a move to the Trash or `git worktree remove`) and it failed.
+#
+# 41-42, continuing the reserved sequence: pick-next 10-19, seam-check 20,
+# resolve_plan_ref 21-22, review-gate 23-28, wrapup-scan 29, health 30-31,
+# plan-authored 32, verify-lint 33, health-reach 34, health-internal 36,
+# premise 37, tui-fixture 38, amendment 39, waiver 40, prune 41-42. 35 stays
+# reserved for pending plan 087's EXIT_PLAN_SATISFIED.
+EXIT_PRUNE_NO_REF=41
+EXIT_PRUNE_APPLY_PARTIAL=42
+
 # --- Plan-stage rule toggles: rules.<key> (plan 088) -----------------------
 #
 # One key per plan-stage lint, read out of `.mstack/config.json` through
