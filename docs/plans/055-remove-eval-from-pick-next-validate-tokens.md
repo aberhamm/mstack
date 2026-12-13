@@ -1,14 +1,16 @@
 ---
 id: 055
 title: Remove eval from pick-next; validate dep and priority tokens
-status: pending
+status: skipped
 blocked-by: [054]
 priority: 22
 goal: audit-remediation-roadmap
 allows-migrations: false
-needs-review: eng
+needs-review: none
 created: 2026-07-30
 qa: automated
+skipped: 2026-12-13
+skipped-reason: "already landed in 6d6b0d8: pick-next.sh has no eval (DEPS_MAP + deps_for), parse_blocked_qualified rejects quoted and malformed tokens, non-numeric priority dies, dead parse_blocked() is gone; pick-next-smoke.sh cases 9-14 and 6 cover every behavior; the only residue (plan_label instead of the file path in diagnostics) would make the message less precise"
 ---
 
 ## Requirements
@@ -129,3 +131,43 @@ Checks:
 - [assert] the injection repro's `err.txt` names the offending token
 - [cmd] `d=$(mktemp -d) && cd "$d" && git init -q . && mkdir -p docs/plans && printf -- '---\nid: 002\ntitle: b\nstatus: pending\nblocked-by: ["001"]\nneeds-review: none\n---\n' > docs/plans/002-b.md && rc=0; bash /Users/matthew/dev/mstack/skills/mstack-run/scripts/pick-next.sh 2>err.txt || rc=$?; test "$rc" -ne 0 && grep -q '"001"' err.txt`
 - [cmd] `bash skills/mstack-run/scripts/script-mode-smoke.sh && bash skills/mstack-run/scripts/review-gate-smoke.sh && bash skills/mstack-run/scripts/verify-lint-smoke.sh && bash skills/mstack-run/scripts/health-reach-smoke.sh && bash skills/mstack-run/scripts/wrapup-scan-smoke.sh && bash skills/mstack-run/scripts/plan-ref-smoke.sh && bash skills/mstack-run/scripts/hook-chain-smoke.sh`
+
+## Eng Review (2026-12-13)
+
+**Verdict: skipped.** Every behavior this plan asks for is already in
+`skills/mstack-run/scripts/pick-next.sh` (it landed with commit 6d6b0d8; `git log -S'eval "DEPS_'`
+and `git log -S'parse_blocked()'` both stop there). Nothing worthwhile is left to plan, so there
+is no rewrite and no regression case that fails on today's code. The requirements above are kept
+only as a record of what was asked.
+
+Evidence for each item, checked against the code at 7197983:
+
+1. **No eval.** `grep -c eval pick-next.sh` prints 0. Cycle storage is the flat `DEPS_MAP`
+   record list read by `deps_for`; `cycle_dfs` calls `deps_for`; `_sanitize_key` is gone.
+2. **Injection.** `parse_blocked_qualified` accepts only `^[0-9]+$` and
+   `^[a-zA-Z0-9_-]+:[0-9]+$` and calls `die` on anything else, and the collection-pass
+   assignment carries the "Assignment propagates parser failure" comment the design asked for.
+   pick-next-smoke.sh case 12 runs `blocked-by: [$(id>PWNED)]` and asserts a nonzero exit and
+   no `PWNED` file. A throwaway-clone probe with `blocked-by: [$(touch $d/marker)]` exited 1 with
+   `invalid blocked-by token '$(touch'` and created no marker.
+3. **Quoted dep.** Rejected by the same pattern, with the hint "use bare numeric IDs or goal:id
+   (no quotes)"; the reject-quotes decision is commented in the function. Covered by smoke case 10.
+4. **Valid forms.** Bare, zero-padded and `slug:id` deps are covered by smoke case 9; garbage
+   tokens by case 11.
+5. **Priority.** The candidate loop checks `[[ "$pri" =~ ^[0-9]+$ ]]` before the `$((10#...))`
+   comparisons and dies naming the plan and the value; an absent priority still defaults to the
+   id. Covered by smoke cases 13 and 14.
+6. **Dead `parse_blocked()`.** Gone. A repo-wide grep for `parse_blocked` outside
+   `parse_blocked_qualified` finds only this plan and archived plan 021; no script calls it.
+7. **Cycles.** Smoke case 6 covers the 2-node cycle (exit 13). The self-referential cycle has no
+   smoke case, but a throwaway-clone probe (`blocked-by: [020]` on plan 020) exited 13 with
+   `dependency cycle: |20 -> |20`. That case already passes, so a new test would not catch a
+   defect.
+
+**Residue, deliberately not carried forward:** the diagnostics name the plan by file path, not
+`plan_label`. Switching to the label would make them less precise. `plan_label` resolves through
+`plan_file_for_id` by bare id, so when two goals share an id it can name the wrong plan. The path
+names the exact file to fix, and smoke cases 10, 11 and 14 already assert that the plan's
+filename appears in the message.
+
+Plan 056 (`blocked-by: [055]`) is already `status: skipped`, so skipping 055 blocks nothing.
