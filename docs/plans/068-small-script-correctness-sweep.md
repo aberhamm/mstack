@@ -1,7 +1,7 @@
 ---
 id: 068
 title: Small-script correctness sweep with smoke coverage
-status: in-progress
+status: done
 blocked-by: [make-the-status-dashboard-read-each-plan-file-once:107]
 priority: 26
 goal: audit-remediation-roadmap
@@ -9,6 +9,7 @@ allows-migrations: false
 needs-review: none
 review-required: eng
 created: 2026-07-30
+completed: 2026-12-13
 qa: automated
 reviews:
   - type=eng verdict=approved date=2026-12-13 by=plan-eng-review
@@ -322,3 +323,26 @@ Approval readiness: PASS.
   helpers and already pins the dashboard with an audit offender.
 - `lib.sh`'s `die` prints `error: …` and exits 1.
 - `script-mode-smoke.sh` fails any tracked script not committed 100755.
+
+## Implementation Notes
+
+New cases run against the unchanged scripts first (Git Bash, 2026-12-13):
+
+- Fixture A (`status-smoke.sh`): the suite stopped with rc 1 right after
+  `ok: a stuck backlog shows the picker count line`, with no message: the
+  undated-fixture `status.sh dashboard` exited 1 with empty output.
+- Fixture B (`checkpoint-smoke.sh`): `FAIL: prune with an empty reviews
+  directory exits 0: exit 1, expected 0: pruned 0 old checkpoints`.
+- Fixture C (`review-gate-smoke.sh`): `FAIL: audit without a plans directory
+  (exit 0)` with empty stdout and stderr. The same command against
+  `waiver.sh audit`: rc 0, 0 bytes stdout, 0 bytes stderr.
+- Fixture D (`status-smoke.sh`, run with only the last-activity fix
+  applied): `review-gate.sh audit` exited 1 with `waivers contains a reserved
+  record separator`, and the dashboard exited 0 with no `UNAVAILABLE` line
+  and no audit section.
+
+The `die` message is `error: audit: no plans directory (docs/plans/ or
+plans/) under <root>`. The Verification `shellcheck` line, run as written,
+reports SC1091 (info) for every script that sources `lib.sh`, because `lib.sh`
+is not one of its inputs; that holds at HEAD too. With `-x`, or with `lib.sh`
+added as an input, the same eight files are clean.

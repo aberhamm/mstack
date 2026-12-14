@@ -880,7 +880,8 @@ _waiver_touched_basenames() {
 cmd_audit() {
   local pdir f rel status id waivers recs label offenders="" infos="" found=0 touched="" hist_ok=1
   local files=()
-  pdir="$(plans_dir 2>/dev/null)" || exit 0
+  pdir="$(plans_dir 2>/dev/null)" \
+    || die "audit: no plans directory (docs/plans/ or plans/) under $(repo_root)"
   for f in "$pdir"/*.md "$pdir"/archive/*.md; do
     [ -f "$f" ] && files+=("$f")
   done

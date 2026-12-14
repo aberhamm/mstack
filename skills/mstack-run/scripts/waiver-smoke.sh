@@ -515,6 +515,16 @@ rc=0; out="$(cd "$NRS" && bash "$RG" audit 2>/dev/null)" || rc=$?
 [ "$rc" -eq "$EXIT_GATE_AUDIT_FOUND" ] || fail "N2(c): shallow audit misses a real frontmatter waiver (rc $rc): $out"
 ok "N2(c): a real frontmatter waivers: block is still audited (M2 covers the deleted-block case)"
 
+# C: waiver.sh audit from a directory with no repository and no plans
+# directory is an error, never a silent clean audit.
+NP="$TMP/no-plans"; mkdir -p "$NP"
+rc=0
+( cd "$NP" && GIT_CEILING_DIRECTORIES="$TMP" bash "$WS" audit ) > "$TMP/np.out" 2> "$TMP/np.err" || rc=$?
+if [ "$rc" -eq 0 ] || [ -s "$TMP/np.out" ] || ! grep -q '^error: .*docs/plans/.*plans/' "$TMP/np.err"; then
+  fail "C: waiver.sh audit without a plans directory (rc $rc): $(cat "$TMP/np.out" "$TMP/np.err")"
+fi
+ok "C: waiver.sh audit without a plans directory is an error (rc $rc)"
+
 # L1: a future-dated entry cannot stretch the 30-day cap.
 newrepo
 FD="$(wf_plus_days "$WF_TODAY" 300)"

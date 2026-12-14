@@ -163,8 +163,12 @@ flight — this is the **retroactive backstop**: it catches completions made
 with `git commit --no-verify` (which skips the write-time hook) or by
 out-of-band edits, so a bypass leaves an evidence trail the next
 `/mstack-status` surfaces. The section is omitted when the audit is clean
-(exit 0, no output). This is read-only; healing an offender means running the
-named review skill to record the missing verdict.
+(exit 0, no output). When the audit itself fails (any exit other than 0 or 27,
+for example a malformed `waivers:` entry), the dashboard prints
+`Review audit: UNAVAILABLE (review-gate.sh audit exited <code>); run it
+directly to see why` instead of rendering it as clean. This is read-only;
+healing an offender means running the named review skill to record the missing
+verdict.
 
 ## Plan detail view
 

@@ -837,7 +837,8 @@ cmd_ensure_hook_installed() {
 cmd_audit() {
   local pdir f status id rr nr reviews waivers recs t label offenders="" found=0 done_waivers=0
   local files=() types=()
-  pdir="$(plans_dir 2>/dev/null)" || exit 0
+  pdir="$(plans_dir 2>/dev/null)" \
+    || die "audit: no plans directory (docs/plans/ or plans/) under $(repo_root)"
   for f in "$pdir"/*.md "$pdir"/archive/*.md; do
     [ -f "$f" ] && files+=("$f")
   done

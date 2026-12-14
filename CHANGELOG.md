@@ -218,6 +218,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
   delegation for implementation is now mandated rather than implied.
 
 ### Fixed
+- **Small helper failures no longer look like something else.**
+  `/mstack-status` now renders when no finished plan records a completion
+  date (it used to exit 1 and print nothing), and shows
+  `Review audit: UNAVAILABLE` when the retroactive review audit fails instead
+  of dropping the section as if the audit were clean. `checkpoint.sh prune`
+  exits 0 when nothing was old enough to delete. `review-gate.sh audit` and
+  `waiver.sh audit` run with no `docs/plans/` or `plans/` directory now exit 1
+  with an `error:` line instead of exiting 0 silently.
 - **A stuck backlog no longer reads as finished.** When no plan can run
   because the rest await review, wait on an unfinished or failed plan, are
   `blocked` or `in-progress`, or have hit the retry cap, the plan picker now

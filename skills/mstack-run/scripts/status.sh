@@ -123,7 +123,8 @@ cmd_dashboard() {
   local last_activity_ago=""
   local last_activity_date=""
   if [ -n "$recent_done" ]; then
-    last_activity_date="$(echo "$recent_done" | grep -o '[0-9]\{4\}-[0-9]\{2\}-[0-9]\{2\}' | head -1)"
+    # No dated done plan is a normal backlog state, not a pipeline failure.
+    last_activity_date="$(echo "$recent_done" | grep -o '[0-9]\{4\}-[0-9]\{2\}-[0-9]\{2\}' | head -1 || true)"
     if [ -n "$last_activity_date" ]; then
       local last_epoch now_epoch
       last_epoch="$(date -j -f '%Y-%m-%d' "$last_activity_date" '+%s' 2>/dev/null \
@@ -195,12 +196,18 @@ cmd_dashboard() {
   # review-required types lack a passing reviews: record — the backstop that
   # surfaces --no-verify / out-of-band completions the write-time hook never
   # saw. One bounded scan over done plans (review-gate.sh audit), read-only.
-  local audit_out=""
-  audit_out="$(bash "$SCRIPT_DIR/review-gate.sh" audit 2>/dev/null || true)"
+  # An exit other than clean (0) or offenders found (27) means the audit did
+  # not run to completion; say so rather than render it as a clean audit.
+  local audit_out="" audit_rc=0
+  audit_out="$(bash "$SCRIPT_DIR/review-gate.sh" audit 2>/dev/null)" || audit_rc=$?
   if [ -n "$audit_out" ]; then
     echo ""
     echo "  Review audit (done/archived plans missing a required review record):"
     printf '%s\n' "$audit_out" | grep -v '^audit:' || true
+  fi
+  if [ "$audit_rc" -ne 0 ] && [ "$audit_rc" -ne "$EXIT_GATE_AUDIT_FOUND" ]; then
+    echo ""
+    echo "  Review audit: UNAVAILABLE (review-gate.sh audit exited $audit_rc); run it directly to see why"
   fi
 
   # Health trend

@@ -599,4 +599,17 @@ for subcommand in required cleared assert-completable; do
 done
 [ "$FAILURES" -eq 0 ] || exit 1
 
+# A wrong working directory (no repository, no plans directory) must not read
+# as a clean audit.
+NOPLANS_TMP="$(mktemp -d "${TMPDIR:-/tmp}/review-gate-noplans-XXXXXX")"
+CLEAN+=("$NOPLANS_TMP")
+rc=0
+( cd "$NOPLANS_TMP" && GIT_CEILING_DIRECTORIES="$(dirname "$NOPLANS_TMP")" bash "$RG" audit ) \
+  > "$NOPLANS_TMP/stdout" 2> "$NOPLANS_TMP/stderr" || rc=$?
+if [ "$rc" -eq 0 ] || [ -s "$NOPLANS_TMP/stdout" ] \
+  || ! grep -q '^error: .*docs/plans/.*plans/' "$NOPLANS_TMP/stderr"; then
+  fail "audit without a plans directory (exit $rc): $(cat "$NOPLANS_TMP/stdout" "$NOPLANS_TMP/stderr")"
+fi
+ok "audit without a plans directory is an error (exit $rc)"
+
 echo "[review-gate-smoke] all $(wc -l < "$COUNTER" | tr -d ' ') checks passed"

@@ -208,6 +208,41 @@ bash "$SCRIPT_DIR/status.sh" dashboard > "$TMP/stuck.dashboard"
 grep -Fx '  Next ready:  none (nothing to pick: 1 dependency-blocked, 1 review-gated, 0 status-blocked, 0 retry-capped)' "$TMP/stuck.dashboard"
 echo '[status-smoke] ok: a stuck backlog shows the picker count line'
 
+# A backlog whose only done plan has no completed: date still renders, lists
+# the plan with '?' as its date, and prints no Last activity: line.
+undated="$TMP/undated-fixture"
+new_repo "$undated"
+cd "$undated"
+plan 001-done-no-date 001 'Done no date' 'done'
+fixture_commit 01 'Undated done plan'
+rc=0
+bash "$SCRIPT_DIR/status.sh" dashboard > "$TMP/undated.dashboard" || rc=$?
+[ "$rc" -eq 0 ]
+grep -Fx '  Done:        1 plans' "$TMP/undated.dashboard"
+grep -Fx '  001: Done no date  done   ?' "$TMP/undated.dashboard"
+# A bare `! grep` is exempt from set -e, so fail explicitly.
+if grep '^Last activity:' "$TMP/undated.dashboard"; then
+  echo '[status-smoke] FAIL: Last activity: printed without a dated done plan' >&2
+  exit 1
+fi
+echo '[status-smoke] ok: no dated done plan still renders the dashboard'
+
+# A crashed audit is shown as unavailable, not as a clean audit. The RS byte
+# is in waivers, which only the audit reads, so the dashboard itself succeeds.
+crashed="$TMP/crashed-audit-fixture"
+new_repo "$crashed"
+cd "$crashed"
+plan archive/001-bad-waiver 001 'Bad waiver' 'done' 'completed: 2026-01-01' 'waivers:' $'  - category=lint\036x'
+fixture_commit 01 'Archived plan with a malformed waiver'
+rc=0
+bash "$SCRIPT_DIR/review-gate.sh" audit > /dev/null 2>&1 || rc=$?
+[ "$rc" -eq 1 ]
+rc=0
+bash "$SCRIPT_DIR/status.sh" dashboard > "$TMP/crashed.dashboard" || rc=$?
+[ "$rc" -eq 0 ]
+grep -Fx '  Review audit: UNAVAILABLE (review-gate.sh audit exited 1); run it directly to see why' "$TMP/crashed.dashboard"
+echo '[status-smoke] ok: a crashed audit is shown as unavailable'
+
 # Count external launches via PATH, and shell forks via exported xtrace.
 # Do not put fixture setup or counting commands on the instrumented PATH.
 real_bash="$(command -v bash)"

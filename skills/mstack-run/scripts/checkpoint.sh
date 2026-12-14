@@ -95,7 +95,9 @@ cmd_prune() {
     local rcount
     rcount=$(find "$review_dir" -name "*.json" -mtime +30 2>/dev/null | wc -l | tr -d ' ')
     find "$review_dir" -name "*.json" -mtime +30 -delete 2>/dev/null || true
-    [ "$rcount" -gt 0 ] && echo "pruned $rcount old reviews"
+    if [ "$rcount" -gt 0 ]; then
+      echo "pruned $rcount old reviews"
+    fi
   fi
 }
 
