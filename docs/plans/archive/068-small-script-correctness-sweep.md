@@ -346,3 +346,5 @@ plans/) under <root>`. The Verification `shellcheck` line, run as written,
 reports SC1091 (info) for every script that sources `lib.sh`, because `lib.sh`
 is not one of its inputs; that holds at HEAD too. With `-x`, or with `lib.sh`
 added as an input, the same eight files are clean.
+
+**Commit:** `e725d57` - `fix(scripts): small-script correctness sweep with smoke coverage`
