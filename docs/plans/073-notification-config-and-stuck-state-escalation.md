@@ -1,7 +1,7 @@
 ---
 id: 073
 title: Notification config and stuck-state escalation
-status: pending
+status: in-progress
 blocked-by: []
 priority: 31
 goal: audit-remediation-roadmap
