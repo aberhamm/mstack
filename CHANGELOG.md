@@ -210,6 +210,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
   delegation for implementation is now mandated rather than implied.
 
 ### Fixed
+- **A stuck backlog no longer reads as finished.** When no plan can run
+  because the rest await review, wait on an unfinished or failed plan, are
+  `blocked` or `in-progress`, or have hit the retry cap, the plan picker now
+  exits 12 and lists each plan with its reason, so `/mstack-run` stops with
+  that list instead of printing `Backlog clear.` and sending the success
+  notification. This applies to scoped and unscoped runs; exit 10 now means
+  every plan is done, failed or skipped. When the picker does choose a plan,
+  it notes each plan it passed over for review. The status dashboard's
+  Next-ready line shows the same count of why nothing can run.
 - **A failing typecheck, test or e2e run no longer passes the health gate.**
   Any of these three exiting nonzero without a valid waiver now gives
   `VERDICT:FAIL`, whatever the composite; before, a mypy error or one failing

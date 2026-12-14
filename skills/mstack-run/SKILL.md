@@ -527,9 +527,10 @@ The picker returns distinct exit codes (defined in `lib.sh`):
 | 0 | Plan found | Proceed with `$NEXT` as the plan path |
 | 10 | All done | Run final validation pass + simplify pass + completion notification (Step 8), print "Backlog clear." and exit |
 | 11 | Scoped ID not found | Print stderr diagnostic, notify `bail`, exit iteration |
-| 12 | All blocked | Print stderr diagnostic (blocked deps), notify `blocked`, exit iteration |
+| 12 | Nothing pickable, backlog not done (scoped or unscoped): plans remain but each is dependency-blocked, review-gated, status-blocked or retry-capped | Print stderr diagnostic (count line, then one line per plan and its reason), notify `blocked`, exit iteration. Never reaches "Backlog clear." or the completion notification |
 | 13 | Dependency cycle | Print stderr diagnostic (cycle path), notify `bail`, exit iteration |
 | 14 | Duplicate IDs | Print stderr diagnostic (dup files), notify `bail`, exit iteration |
+| 15 | Goal not found | Print stderr diagnostic (the named goal no plan declares), notify `bail`, exit iteration |
 | 21 | Ambiguous scope name (plan 031's `resolve_plan_ref`) | Print stderr candidate list, notify `bail`, exit iteration. Not expected in normal `mstack-run` flow — Step 1b already resolves names to numeric IDs before `SCOPE_IDS` reaches the picker — but the picker also accepts names directly when invoked standalone. |
 
 Any other exit code prints the unexpected-code line and notifies `bail` with
@@ -551,7 +552,10 @@ case $PICKER_EXIT in
       bash "$SKILL_DIR/scripts/notify.sh" bail "$PICKER_STDERR"
       # Exit; /goal will see the error and stop.
       ;;
-  12) # All remaining scoped plans are blocked by out-of-scope deps
+  12) # Nothing pickable, backlog not done (scoped or unscoped): every
+      # remaining plan is dependency-blocked, review-gated, status-blocked
+      # or retry-capped, or a scoped plan waits on an out-of-scope dep.
+      # Not a success: no final validation, no "Backlog clear."
       echo "[mstack] ERROR: $PICKER_STDERR"
       bash "$SKILL_DIR/scripts/notify.sh" blocked "$PICKER_STDERR"
       # Exit; /goal will see the error and stop.
@@ -562,6 +566,11 @@ case $PICKER_EXIT in
       # Exit; /goal will see the error and stop.
       ;;
   14) # Duplicate plan IDs found
+      echo "[mstack] ERROR: $PICKER_STDERR"
+      bash "$SKILL_DIR/scripts/notify.sh" bail "$PICKER_STDERR"
+      # Exit; /goal will see the error and stop.
+      ;;
+  15) # --goal names a goal no plan declares
       echo "[mstack] ERROR: $PICKER_STDERR"
       bash "$SKILL_DIR/scripts/notify.sh" bail "$PICKER_STDERR"
       # Exit; /goal will see the error and stop.
@@ -931,19 +940,6 @@ Extract the `---MSTACK-RESULT---` block from the agent's output.
 - **`blocked`** → the agent already updated the plan. Commit the plan
   file and signal Step 8; this iteration ends there, and `/goal` picks the
   next plan in a fresh iteration.
-
-**Skipped plans (blocked by failed dependencies):** If pick-next finds a
-plan whose `blocked-by` includes a plan with `status: failed`, that plan
-cannot run. `<id>` here is the failed dependency, not the skipped plan
-itself, so resolve its title via `plan_label <id>` before citing it. Print:
-
-```
-[mstack] └─ SKIPPED: blocked by failed plan <id>: <title>
-```
-
-Update the skipped plan's status to `status: blocked` and add
-`blocked-reason: dependency failed (plan <id>: <title>)`. Commit only the
-plan file and continue to Step 8.
 
 If the implementation agent errors or returns no result block, treat as a failure:
 revert any uncommitted changes not in PRE_DIRTY, then go to Step 7b with

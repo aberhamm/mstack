@@ -9,6 +9,13 @@
 #   - Sort: lowest `priority:` first, then lowest `id:` as tiebreaker.
 #   - `priority:` is optional; defaults to `id:` when absent.
 #
+# When nothing is picked (exit codes in lib.sh):
+#   - 10: every plan considered is done, failed or skipped ("all plans done").
+#   - 12: plans remain but none can run. stderr's first line counts them by
+#     reason, then one line per plan names it and why. Scoped runs whose plans
+#     wait on an out-of-scope dependency keep their own one-line message.
+# On a pick, stderr notes each in-scope plan skipped for `needs-review`.
+#
 # Frontmatter is parsed leniently — single-line YAML scalars only.
 # `blocked-by:` accepts inline list `[1, 2]` OR comma-separated `1, 2`.
 # Anything fancier (multi-line lists, anchors) is unsupported by design.
@@ -144,14 +151,14 @@ files=()
 while IFS= read -r f; do
   files+=("$f")
 done < <({ find "$PLANS_DIR" -maxdepth 1 -type f -name '*.md' ! -name 'README.md'; [ ! -d "$PLANS_DIR/archive" ] || find "$PLANS_DIR/archive" -maxdepth 1 -type f -name '*.md' ! -name 'README.md'; } | sort)
-recs="$(plan_records 'id status goal priority blocked-by needs-review attempts' "${files[@]+"${files[@]}"}")" || exit "$?"
+recs="$(plan_records 'id status goal priority blocked-by needs-review attempts title' "${files[@]+"${files[@]}"}")" || exit "$?"
 
-paths=() ids=() statuses=() goals=() priorities=() blocked_by=() reviews=() attempt_counts=() normalized=() deps_by_row=()
+paths=() ids=() statuses=() goals=() priorities=() blocked_by=() reviews=() attempt_counts=() titles=() normalized=() deps_by_row=()
 DONE_IDS=" "
 n=0
-while IFS=$'\037' read -r f id status goal priority blocked review attempts; do
+while IFS=$'\037' read -r f id status goal priority blocked review attempts title; do
   [ -n "$id" ] || continue
-  paths+=("$f"); ids+=("$id"); statuses+=("$status"); goals+=("$goal")
+  paths+=("$f"); ids+=("$id"); statuses+=("$status"); goals+=("$goal"); titles+=("$title")
   priorities+=("$priority"); blocked_by+=("$blocked"); reviews+=("$review")
   attempt_counts+=("$attempts")
   id_num="$id"
@@ -246,22 +253,28 @@ for ((i = 0; i < n; i++)); do
   fi
 done
 
+# A plan that needs a review is skipped; the note naming it prints only when
+# another plan is picked, so a no-pick's first stderr line stays its count.
 # Attempts cap (plan 074): Step 7b writes `failed` at the cap, so a pending
-# plan at or over it was hand-edited; skip it silently, like needs-review.
+# plan at or over it was hand-edited; skip it silently.
 # Read lazily, once, so a backlog with no `attempts` never pays for config.sh.
 RETRY_CAP=""
-best_id="" best_pri="" best_path=""
+best_id="" best_pri="" best_path="" skip_notes=""
 for ((i = 0; i < n; i++)); do
   [ "${statuses[i]}" = pending ] || continue
+  id="${ids[i]}"; f="${paths[i]}"
+  in_scope "${normalized[i]}" || continue
+  [ -z "$GOAL_FILTER" ] || [ "${goals[i]}" = "$GOAL_FILTER" ] || continue
   needs_review="${reviews[i]}"
-  [ -z "$needs_review" ] || [ "$needs_review" = none ] || continue
+  if [ -n "$needs_review" ] && [ "$needs_review" != none ]; then
+    format_plan_label label "$id" "${titles[i]}" "$f"
+    skip_notes="$skip_notes$label - skipped, needs-review: $needs_review"$'\n'
+    continue
+  fi
   if [[ "${attempt_counts[i]}" =~ ^[0-9]+$ ]]; then
     [ -n "$RETRY_CAP" ] || RETRY_CAP="$(retry_cap)"
     [ "$((10#${attempt_counts[i]}))" -lt "$RETRY_CAP" ] || continue
   fi
-  id="${ids[i]}"; f="${paths[i]}"
-  in_scope "${normalized[i]}" || continue
-  [ -z "$GOAL_FILTER" ] || [ "${goals[i]}" = "$GOAL_FILTER" ] || continue
 
   for dep in ${deps_by_row[i]}; do
     case "$DONE_IDS" in *" $dep "*) ;; *) continue 2 ;; esac
@@ -279,6 +292,7 @@ for ((i = 0; i < n; i++)); do
 done
 
 if [ -n "$best_path" ]; then
+  printf '%s' "$skip_notes" >&2
   echo "$best_path"
   exit "$EXIT_PLAN_FOUND"
 fi
@@ -311,8 +325,73 @@ if [ -n "$SCOPE_FILTER" ]; then
     echo "$blocked_count scoped plans blocked by out-of-scope deps: $blocked_deps" >&2
     exit "$EXIT_ALL_BLOCKED"
   fi
-  echo "all scoped plans done" >&2
-  exit "$EXIT_ALL_DONE"
 fi
-echo "all plans done" >&2
-exit "$EXIT_ALL_DONE"
+
+# dep_label <goal|id>: set dep_text to "<label> (<status>)" for a dependency
+# token, or "<goal>:<id> (no such plan)" when no plan file carries it. A linear
+# scan of the rows already read (no associative arrays, so bash 3.2 runs it).
+dep_label() {
+  local dep_goal="${1%%|*}" dep_id="${1#*|}" j
+  for ((j = 0; j < n; j++)); do
+    if [ "${goals[j]}" = "$dep_goal" ] && [ "${normalized[j]}" = "$dep_id" ]; then
+      format_plan_label dep_text "${ids[j]}" "${titles[j]}" "${paths[j]}"
+      dep_text="$dep_text (${statuses[j]})"
+      return 0
+    fi
+  done
+  dep_text="${dep_goal:+$dep_goal:}$dep_id (no such plan)"
+}
+
+# report_unpickable: classify every in-scope, in-goal plan that is not done,
+# failed or skipped, print the diagnosis to stderr and exit 12; exit 10 when
+# no such plan is left. Buckets follow the candidate loop's filter order, and
+# a plan counts once, in the first bucket that rejects it: status-blocked
+# (status not pending), review-gated (needs-review set and not none),
+# retry-capped (attempts at or above the cap), dependency-blocked (an unmet
+# blocked-by; the line names the first). A pending plan that passed every
+# filter would have been picked, so every plan visited lands in a bucket.
+report_unpickable() {
+  local i label dep reason
+  local status_count=0 review_count=0 cap_count=0 dep_count=0
+  local status_lines="" review_lines="" cap_lines="" dep_lines=""
+  for ((i = 0; i < n; i++)); do
+    case "${statuses[i]}" in done|failed|skipped) continue ;; esac
+    in_scope "${normalized[i]}" || continue
+    [ -z "$GOAL_FILTER" ] || [ "${goals[i]}" = "$GOAL_FILTER" ] || continue
+    format_plan_label label "${ids[i]}" "${titles[i]}" "${paths[i]}"
+    if [ "${statuses[i]}" != pending ]; then
+      status_count=$((status_count + 1))
+      status_lines="$status_lines  $label - status: ${statuses[i]}"$'\n'
+    elif [ -n "${reviews[i]}" ] && [ "${reviews[i]}" != none ]; then
+      review_count=$((review_count + 1))
+      review_lines="$review_lines  $label - needs-review: ${reviews[i]}"$'\n'
+    elif [[ "${attempt_counts[i]}" =~ ^[0-9]+$ ]] \
+         && { [ -n "$RETRY_CAP" ] || RETRY_CAP="$(retry_cap)"; } \
+         && [ "$((10#${attempt_counts[i]}))" -ge "$RETRY_CAP" ]; then
+      cap_count=$((cap_count + 1))
+      cap_lines="$cap_lines  $label - attempts: $((10#${attempt_counts[i]})), cap $RETRY_CAP"$'\n'
+    else
+      reason=""
+      for dep in ${deps_by_row[i]}; do
+        case "$DONE_IDS" in *" $dep "*) continue ;; esac
+        dep_label "$dep"
+        reason="waits on $dep_text"
+        break
+      done
+      dep_count=$((dep_count + 1))
+      dep_lines="$dep_lines  $label - $reason"$'\n'
+    fi
+  done
+
+  if [ $((status_count + review_count + cap_count + dep_count)) -eq 0 ]; then
+    if [ -n "$SCOPE_FILTER" ]; then echo "all scoped plans done" >&2; else echo "all plans done" >&2; fi
+    exit "$EXIT_ALL_DONE"
+  fi
+  {
+    echo "nothing to pick: $dep_count dependency-blocked, $review_count review-gated, $status_count status-blocked, $cap_count retry-capped"
+    printf '%s' "$dep_lines$review_lines$status_lines$cap_lines"
+  } >&2
+  exit "$EXIT_ALL_BLOCKED"
+}
+
+report_unpickable

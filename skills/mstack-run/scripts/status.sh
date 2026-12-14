@@ -8,20 +8,6 @@ source "$SCRIPT_DIR/lib.sh"
 
 ROOT="$(repo_root)"
 
-# Set a label from fields already read, without re-scanning the backlog.
-format_plan_label() {
-  local dest="$1" id="$2" title="$3" base="${4##*/}" slug padded
-  if [ -z "$title" ]; then
-    base="${base%.md}"
-    slug="${base#*-}"
-    title="${slug//-/ }"
-  fi
-  while [ "${id#0}" != "$id" ]; do id="${id#0}"; done
-  id="${id:-0}"
-  printf -v padded '%03d' "$id" 2>/dev/null || padded="$id"
-  printf -v "$dest" '%s: %s' "$padded" "${title:-(untitled)}"
-}
-
 cmd_dashboard() {
   local pdir
   pdir="$(plans_dir 2>/dev/null)" || { echo "No plans directory found."; exit 2; }
@@ -116,20 +102,9 @@ cmd_dashboard() {
         fi
       fi
       ;;
-    # Unscoped pick-next currently returns EXIT_ALL_DONE even when plans are
-    # pending-but-unpickable (blocked deps, or needs-review != none) — that is
-    # the defect plan 054 fixes. Until it lands, do not launder that into "all
-    # plans done": this dashboard counted `pending` itself, so trust its own
-    # count over the picker's classification. When 054 lands and the picker
-    # starts returning EXIT_ALL_BLOCKED here, both branches stay correct.
-    "$EXIT_ALL_DONE")
-      if [ "$pending" -gt 0 ]; then
-        next_note="none (all pending plans are blocked or awaiting review)"
-      else
-        next_note="none (all plans done)"
-      fi
-      ;;
-    "$EXIT_ALL_BLOCKED") next_note="none (all pending plans are blocked)" ;;
+    "$EXIT_ALL_DONE") next_note="none (all plans done)" ;;
+    # The picker's first stderr line is its count of why nothing can run.
+    "$EXIT_ALL_BLOCKED") next_note="none (${picker_err%%; *})" ;;
     # A cycle or a duplicate ID is a backlog defect, not an empty queue: the
     # picker refuses to run at all until it is fixed. Surface it verbatim
     # rather than reporting it as "nothing ready".

@@ -196,6 +196,18 @@ bash "$SCRIPT_DIR/review-gate.sh" audit > "$TMP/bad.out" 2> "$TMP/bad.err" || rc
 grep -F '999-separator.md: reviews contains a reserved record separator' "$TMP/bad.err"
 echo '[status-smoke] ok: frontmatter compatibility and invalid delimiters'
 
+# A backlog with pending plans and nothing pickable shows the picker's count
+# line, not "all plans done".
+stuck="$TMP/stuck-fixture"
+new_repo "$stuck"
+cd "$stuck"
+plan 060-gated 060 'review-gated, cannot be picked' pending 'needs-review: eng'
+plan 061-blocked 061 'blocked on the gated plan' pending 'blocked-by: [060]' 'needs-review: none'
+fixture_commit 01 'Stuck backlog'
+bash "$SCRIPT_DIR/status.sh" dashboard > "$TMP/stuck.dashboard"
+grep -Fx '  Next ready:  none (nothing to pick: 1 dependency-blocked, 1 review-gated, 0 status-blocked, 0 retry-capped)' "$TMP/stuck.dashboard"
+echo '[status-smoke] ok: a stuck backlog shows the picker count line'
+
 # Count external launches via PATH, and shell forks via exported xtrace.
 # Do not put fixture setup or counting commands on the instrumented PATH.
 real_bash="$(command -v bash)"

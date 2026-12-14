@@ -629,7 +629,7 @@ mstack's scripts use distinct exit codes so the caller knows exactly what happen
 | 0 | `EXIT_PLAN_FOUND` | A plan was selected and is ready to execute |
 | 10 | `EXIT_ALL_DONE` | All scoped plans have reached a terminal state |
 | 11 | `EXIT_SCOPED_NOT_FOUND` | One or more requested plan IDs do not exist on disk |
-| 12 | `EXIT_ALL_BLOCKED` | Remaining plans are blocked by unfinished dependencies |
+| 12 | `EXIT_ALL_BLOCKED` | Plans remain but none can run: each waits on an unfinished or failed dependency, awaits review, holds a non-pending status (`blocked`, `in-progress`) or has hit the retry cap. stderr counts them by reason, then names each plan and why |
 | 13 | `EXIT_CYCLE` | A dependency cycle was detected in the plan graph |
 | 14 | `EXIT_DUPLICATE_IDS` | Two or more plan files share the same `id` in their frontmatter |
 | 15 | `EXIT_GOAL_NOT_FOUND` | A goal was named that no plan declares |

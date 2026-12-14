@@ -126,6 +126,7 @@ R="$(new_repo)"
 run_pick "$R"
 [ "$RC" -eq "$EXIT_ALL_DONE" ] || fail "empty docs/plans must exit EXIT_ALL_DONE ($EXIT_ALL_DONE), got $RC"
 [ -z "$OUT" ] || fail "exit $EXIT_ALL_DONE must print no path, got '$OUT'"
+[ "$ERR" = "all plans done" ] || fail "an empty backlog must say 'all plans done', got '$ERR'"
 ok "an empty backlog exits EXIT_ALL_DONE ($EXIT_ALL_DONE) with empty stdout"
 
 R="$(new_repo)"
@@ -140,6 +141,7 @@ needs-review: none
 P
 run_pick "$R"
 [ "$RC" -eq "$EXIT_ALL_DONE" ] || fail "an all-done backlog must exit EXIT_ALL_DONE, got $RC"
+[ "$ERR" = "all plans done" ] || fail "an all-done backlog must say 'all plans done', got '$ERR'"
 ok "a backlog where every plan is done exits EXIT_ALL_DONE ($EXIT_ALL_DONE)"
 
 # --- 3. exit 11: a scoped id with no plan file ------------------------------
@@ -186,10 +188,11 @@ grep -q '60' <<< "$ERR" || fail "the diagnostic must name the blocking dep: $ERR
 [ -z "$OUT" ] || fail "exit $EXIT_ALL_BLOCKED must print no path, got '$OUT'"
 ok "a scoped plan blocked by an out-of-scope dep exits EXIT_ALL_BLOCKED ($EXIT_ALL_BLOCKED)"
 
-# --- 5. CHARACTERIZATION: unscoped all-blocked is reported as all-done ------
+# --- 5. exit 12 (unscoped): nothing pickable is not "all plans done" -------
 # Same repo shape, no scope filter: the backlog cannot progress (061 is blocked,
-# 060 is review-gated) yet the picker says "all plans done" and exits 10. That
-# is the plan-054 defect, pinned here so 054 must flip THIS line.
+# 060 is review-gated). Reporting that as "all plans done" would end a stuck
+# run as a success, so the picker exits 12 with a count line and one line per
+# plan naming why it cannot run, in bucket order.
 R="$(new_repo)"
 plan "$R" 060-gated.md <<'P'
 ---
@@ -210,9 +213,15 @@ needs-review: none
 ---
 P
 run_pick "$R"
-[ "$RC" -eq "$EXIT_ALL_DONE" ] \
-  || fail "CHARACTERIZATION drift: unscoped dep-blocked backlog now exits $RC. If plan 054 landed, flip this case to expect EXIT_ALL_BLOCKED ($EXIT_ALL_BLOCKED)."
-ok "CHARACTERIZATION: an unscoped, dep-blocked + review-gated backlog still exits EXIT_ALL_DONE (plan 054 must flip this to EXIT_ALL_BLOCKED)"
+[ "$RC" -eq "$EXIT_ALL_BLOCKED" ] \
+  || fail "an unscoped dep-blocked + review-gated backlog must exit EXIT_ALL_BLOCKED ($EXIT_ALL_BLOCKED), got $RC (stderr: $ERR)"
+[ -z "$OUT" ] || fail "exit $EXIT_ALL_BLOCKED must print no path, got '$OUT'"
+expected="nothing to pick: 1 dependency-blocked, 1 review-gated, 0 status-blocked, 0 retry-capped
+  061: blocked on the gated plan - waits on 060: review-gated, cannot be picked (pending)
+  060: review-gated, cannot be picked - needs-review: eng"
+[ "$ERR" = "$expected" ] || fail "unexpected all-blocked diagnosis:
+$ERR"
+ok "an unscoped, dep-blocked + review-gated backlog exits EXIT_ALL_BLOCKED ($EXIT_ALL_BLOCKED) with counts and one line per plan"
 
 # --- 6. exit 13: a 2-node dependency cycle ---------------------------------
 # The one that must never regress silently: a missed cycle is a picker that
@@ -547,11 +556,261 @@ run_pick "$R"
   || fail "a needs-review: eng plan must be skipped even though its id is lower, got '$OUT'"
 ok "a plan with needs-review: eng is skipped in favour of a reviewed one"
 
-# CHARACTERIZATION: the skip is completely silent today. Plan 054 adds a
-# stderr note so an operator can tell "gated" from "absent".
-[ -z "$ERR" ] \
-  || fail "CHARACTERIZATION drift: the review skip now writes to stderr ('$ERR'). If plan 054 landed, flip this case to REQUIRE the skip note."
-ok "CHARACTERIZATION: the review-gated skip is silent, no stderr note (plan 054 must add one)"
+# The skip leaves a note so an operator can tell "gated" from "absent".
+[ "$RC" -eq "$EXIT_PLAN_FOUND" ] || fail "expected a pick, got $RC (stderr: $ERR)"
+[ "$ERR" = "070: awaiting eng review - skipped, needs-review: eng" ] \
+  || fail "the review skip must leave exactly one note naming the gated plan, got '$ERR'"
+ok "the review-gated skip writes one stderr note naming the gated plan"
+
+# A gated plan outside the scope is not considered, so it earns no note.
+run_pick "$R" 071
+[ "$OUT" = "$R/docs/plans/071-open.md" ] || fail "a scope of 071 must pick 071, got '$OUT' (rc $RC)"
+[ -z "$ERR" ] || fail "a gated plan outside the scope must print no skip note, got '$ERR'"
+ok "a gated plan outside the scope prints no skip note"
+
+# --- 15b. exit 12: a failed dependency is named, not reported as done ------
+R="$(new_repo)"
+plan "$R" 001-root.md <<'P'
+---
+id: 001
+title: root
+status: failed
+blocked-by: []
+needs-review: none
+---
+P
+plan "$R" 002-dependent.md <<'P'
+---
+id: 002
+title: dependent
+status: pending
+blocked-by: [001]
+needs-review: none
+---
+P
+run_pick "$R"
+[ "$RC" -eq "$EXIT_ALL_BLOCKED" ] || fail "a plan behind a failed dependency must exit EXIT_ALL_BLOCKED, got $RC (stderr: $ERR)"
+expected="nothing to pick: 1 dependency-blocked, 0 review-gated, 0 status-blocked, 0 retry-capped
+  002: dependent - waits on 001: root (failed)"
+[ "$ERR" = "$expected" ] || fail "unexpected failed-dependency diagnosis:
+$ERR"
+ok "a plan behind a failed dependency exits EXIT_ALL_BLOCKED and names the failed plan"
+
+# A dependency no plan file carries is named by its goal-qualified id; an empty
+# goal omits the qualifier.
+plan "$R" 003-orphan.md <<'P'
+---
+id: 003
+title: orphan
+status: pending
+goal: main
+blocked-by: [auth:999]
+needs-review: none
+---
+P
+plan "$R" 004-orphan-bare.md <<'P'
+---
+id: 004
+title: bare orphan
+status: pending
+blocked-by: [998]
+needs-review: none
+---
+P
+run_pick "$R"
+[ "$RC" -eq "$EXIT_ALL_BLOCKED" ] || fail "missing dependencies must exit EXIT_ALL_BLOCKED, got $RC (stderr: $ERR)"
+grep -Fxq '  003: orphan - waits on auth:999 (no such plan)' <<< "$ERR" \
+  || fail "a missing cross-goal dependency must read 'waits on auth:999 (no such plan)': $ERR"
+grep -Fxq '  004: bare orphan - waits on 998 (no such plan)' <<< "$ERR" \
+  || fail "a missing dependency with no goal must read 'waits on 998 (no such plan)': $ERR"
+ok "a dependency with no plan file is named as <goal>:<id> (no such plan), goal omitted when empty"
+
+# --- 15c. exit 12: held statuses are status-blocked ------------------------
+R="$(new_repo)"
+plan "$R" 001-done.md <<'P'
+---
+id: 001
+title: finished
+status: done
+blocked-by: []
+needs-review: none
+---
+P
+plan "$R" 002-held.md <<'P'
+---
+id: 002
+title: held
+status: blocked
+blocked-by: []
+needs-review: none
+---
+P
+plan "$R" 003-crashed.md <<'P'
+---
+id: 003
+title: left running
+status: in-progress
+blocked-by: []
+needs-review: none
+---
+P
+run_pick "$R"
+[ "$RC" -eq "$EXIT_ALL_BLOCKED" ] || fail "blocked + in-progress plans must exit EXIT_ALL_BLOCKED, got $RC (stderr: $ERR)"
+expected="nothing to pick: 0 dependency-blocked, 0 review-gated, 2 status-blocked, 0 retry-capped
+  002: held - status: blocked
+  003: left running - status: in-progress"
+[ "$ERR" = "$expected" ] || fail "unexpected held-status diagnosis:
+$ERR"
+ok "blocked and in-progress plans beside done ones exit EXIT_ALL_BLOCKED as status-blocked"
+
+# --- 15d. a plan both gated and dependency-blocked counts once -------------
+R="$(new_repo)"
+plan "$R" 001-dep.md <<'P'
+---
+id: 001
+title: unfinished dependency
+status: blocked
+blocked-by: []
+needs-review: none
+---
+P
+plan "$R" 002-both.md <<'P'
+---
+id: 002
+title: gated and waiting
+status: pending
+blocked-by: [001]
+needs-review: eng
+---
+P
+run_pick "$R"
+[ "$RC" -eq "$EXIT_ALL_BLOCKED" ] || fail "expected EXIT_ALL_BLOCKED, got $RC (stderr: $ERR)"
+expected="nothing to pick: 0 dependency-blocked, 1 review-gated, 1 status-blocked, 0 retry-capped
+  002: gated and waiting - needs-review: eng
+  001: unfinished dependency - status: blocked"
+[ "$ERR" = "$expected" ] || fail "a gated, dependency-blocked plan must count as review-gated only:
+$ERR"
+ok "a plan that is both review-gated and dependency-blocked counts once, as review-gated"
+
+# --- 15e. terminal statuses never count as blocked -------------------------
+# The control that keeps skipped (and failed) plans out of the diagnosis:
+# without it, counting `skipped` as blocked would pass every other case.
+R="$(new_repo)"
+plan "$R" 001-skipped.md <<'P'
+---
+id: 001
+title: skipped
+status: skipped
+blocked-by: []
+needs-review: none
+---
+P
+plan "$R" 002-done.md <<'P'
+---
+id: 002
+title: done
+status: done
+blocked-by: []
+needs-review: none
+---
+P
+plan "$R" 003-failed.md <<'P'
+---
+id: 003
+title: failed
+status: failed
+blocked-by: []
+needs-review: none
+---
+P
+run_pick "$R"
+[ "$RC" -eq "$EXIT_ALL_DONE" ] || fail "a skipped/done/failed backlog must exit EXIT_ALL_DONE, got $RC (stderr: $ERR)"
+[ "$ERR" = "all plans done" ] || fail "expected 'all plans done', got '$ERR'"
+ok "a backlog of skipped, done and failed plans still exits EXIT_ALL_DONE"
+
+# --- 15f. scoped: a held plan is blocked, a terminal scope is done ---------
+R="$(new_repo)"
+plan "$R" 001-held.md <<'P'
+---
+id: 001
+title: held by a readiness gate
+status: blocked
+blocked-by: []
+needs-review: none
+---
+P
+plan "$R" 002-finished.md <<'P'
+---
+id: 002
+title: finished
+status: done
+blocked-by: []
+needs-review: none
+---
+P
+plan "$R" 003-gave-up.md <<'P'
+---
+id: 003
+title: gave up
+status: skipped
+blocked-by: []
+needs-review: none
+---
+P
+run_pick "$R" 1
+[ "$RC" -eq "$EXIT_ALL_BLOCKED" ] || fail "a scope whose only plan is blocked must exit EXIT_ALL_BLOCKED, got $RC (stderr: $ERR)"
+expected="nothing to pick: 0 dependency-blocked, 0 review-gated, 1 status-blocked, 0 retry-capped
+  001: held by a readiness gate - status: blocked"
+[ "$ERR" = "$expected" ] || fail "unexpected scoped diagnosis:
+$ERR"
+ok "a scoped run whose only plan is status: blocked exits EXIT_ALL_BLOCKED, not all scoped plans done"
+
+run_pick "$R" 2,3
+[ "$RC" -eq "$EXIT_ALL_DONE" ] || fail "a scope of done and skipped plans must exit EXIT_ALL_DONE, got $RC (stderr: $ERR)"
+[ "$ERR" = "all scoped plans done" ] || fail "expected 'all scoped plans done', got '$ERR'"
+ok "a scope of done and skipped plans still exits EXIT_ALL_DONE with 'all scoped plans done'"
+
+# --- 15g. --goal classifies only plans in that goal ------------------------
+R="$(new_repo)"
+plan "$R" 001-mine.md <<'P'
+---
+id: 001
+title: mine
+status: done
+goal: mine
+blocked-by: []
+needs-review: none
+---
+P
+plan "$R" 002-theirs.md <<'P'
+---
+id: 002
+title: theirs, gated
+status: pending
+goal: theirs
+blocked-by: []
+needs-review: eng
+---
+P
+run_pick "$R" --goal mine
+[ "$RC" -eq "$EXIT_ALL_DONE" ] || fail "a gated plan in another goal must not block --goal mine, got $RC (stderr: $ERR)"
+[ "$ERR" = "all plans done" ] || fail "expected 'all plans done', got '$ERR'"
+ok "--goal ignores a gated plan in another goal"
+
+plan "$R" 003-mine-open.md <<'P'
+---
+id: 003
+title: mine, open
+status: pending
+goal: mine
+blocked-by: []
+needs-review: none
+---
+P
+run_pick "$R" --goal mine
+[ "$OUT" = "$R/docs/plans/003-mine-open.md" ] || fail "--goal mine must pick 003, got '$OUT' (rc $RC)"
+[ -z "$ERR" ] || fail "a gated plan in another goal must print no skip note, got '$ERR'"
+ok "a gated plan in another goal prints no skip note"
 
 # --- 16. Filters: a numeric scope selects only in-scope plans --------------
 R="$(new_repo)"
@@ -721,7 +980,11 @@ ok "a pending plan with attempts at retry_cap is skipped; one below the cap is s
 rm "$R/docs/plans/071-retry.md"
 run_pick "$R"
 [ -z "$OUT" ] || fail "with only a capped plan the picker must print no path, got '$OUT'"
-[ "$RC" -ne 0 ] || fail "with only a capped plan the picker must exit nonzero, got $RC"
-ok "with only a capped pending plan the picker prints no path and exits nonzero"
+[ "$RC" -eq "$EXIT_ALL_BLOCKED" ] || fail "with only a capped plan the picker must exit EXIT_ALL_BLOCKED, got $RC (stderr: $ERR)"
+expected="nothing to pick: 0 dependency-blocked, 0 review-gated, 0 status-blocked, 1 retry-capped
+  070: already failed three times - attempts: 3, cap 3"
+[ "$ERR" = "$expected" ] || fail "unexpected retry-capped diagnosis:
+$ERR"
+ok "with only a capped pending plan the picker exits EXIT_ALL_BLOCKED and names the cap"
 
 echo "[pick-next-smoke] all $PASSED checks passed"

@@ -615,6 +615,22 @@ plan_label() {
   echo "${padded}: ${title}"
 }
 
+# format_plan_label <var> <id> <title> <path>: set <var> to "NNN: Title" from
+# fields already read, without re-scanning the backlog or forking. An empty
+# title falls back to the humanized filename slug, then "(untitled)".
+format_plan_label() {
+  local dest="$1" id="$2" title="$3" base="${4##*/}" slug padded
+  if [ -z "$title" ]; then
+    base="${base%.md}"
+    slug="${base#*-}"
+    title="${slug//-/ }"
+  fi
+  while [ "${id#0}" != "$id" ]; do id="${id#0}"; done
+  id="${id:-0}"
+  printf -v padded '%03d' "$id" 2>/dev/null || padded="$id"
+  printf -v "$dest" '%s: %s' "$padded" "${title:-(untitled)}"
+}
+
 # Internal: print "archived" or "active" for a plan file path, based on
 # whether it lives under the archive/ subdirectory.
 _plan_ref_status() {

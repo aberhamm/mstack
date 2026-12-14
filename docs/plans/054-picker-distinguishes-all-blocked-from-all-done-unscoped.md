@@ -1,7 +1,7 @@
 ---
 id: 054
 title: Picker distinguishes all-blocked from all-done in unscoped mode
-status: in-progress
+status: done
 blocked-by: [057, 074]
 priority: 21
 goal: audit-remediation-roadmap
@@ -9,6 +9,8 @@ allows-migrations: false
 needs-review: none
 review-required: eng
 created: 2026-07-30
+completed: 2026-12-13
+reviewed: false
 qa: automated
 reviews:
   - type=eng verdict=approved date=2026-07-30 by=mstack-plan-doctor
@@ -364,3 +366,36 @@ Approval readiness: PASS.
   already read.
 - `pick-next-smoke.sh`'s `new_repo`, `plan` and `run_pick` helpers, and
   characterization cases 5 and 15 written to be flipped by this plan.
+
+## Implementation Notes
+
+When `pick-next.sh` picks nothing, a new `report_unpickable` function sorts
+each remaining in-scope, in-goal plan that is not done, failed or skipped into
+one bucket (status-blocked, review-gated, retry-capped or dependency-blocked),
+checked in the candidate loop's filter order. It then exits 12 with a count
+line and one labelled line per plan, so exit 10 now only means every plan is
+done, failed or skipped. The scoped out-of-scope-dependency message is
+unchanged. Plans skipped for review are noted on stderr only when another plan
+is picked. `format_plan_label` moved unchanged from `status.sh` to `lib.sh`,
+and pick-next reads titles from its single existing `plan_records` call. The
+dashboard drops its exit-10 workaround and shows the picker's count line on
+exit 12. SKILL.md gains the new exit-12 meaning, a row and case arm for exit
+15, and loses the unused "Skipped plans" block. No deviations from Design.
+
+Independent review (Claude Opus 5.5): approved, no findings at confidence 7+.
+It ran the full `repo-smoke.sh` under WSL (25 suites passed) and noted that
+068's `blocked-by: [107]` resolves to "no such plan" under `--goal
+audit-remediation-roadmap`, because the done plan 107 is in another goal: a
+backlog-data issue the old picker hid.
+
+**Files changed:**
+
+- `skills/mstack-run/scripts/pick-next.sh` (modified)
+- `skills/mstack-run/scripts/lib.sh` (modified)
+- `skills/mstack-run/scripts/status.sh` (modified)
+- `skills/mstack-run/scripts/pick-next-smoke.sh` (modified)
+- `skills/mstack-run/scripts/status-smoke.sh` (modified)
+- `skills/mstack-run/SKILL.md` (modified)
+- `skills/mstack-run/references/progress-format.md` (modified)
+- `README.md` (modified)
+- `CHANGELOG.md` (modified)
