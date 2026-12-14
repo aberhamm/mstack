@@ -413,3 +413,5 @@ directives were added to the `source lib.sh` lines so the plan's standalone
 shellcheck check passes. Health gate PASS 7.0 (Git Bash); 8/8 verification
 checks passed. The independent reviewer found two medium SKILL.md issues
 (the bail and 7c2 messages above), fixed and probed before commit.
+
+**Commit:** 446f21a - feat(notify): optional notifications for stuck plan states
