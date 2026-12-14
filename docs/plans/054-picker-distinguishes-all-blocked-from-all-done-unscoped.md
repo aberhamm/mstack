@@ -1,7 +1,7 @@
 ---
 id: 054
 title: Picker distinguishes all-blocked from all-done in unscoped mode
-status: pending
+status: in-progress
 blocked-by: [057, 074]
 priority: 21
 goal: audit-remediation-roadmap
