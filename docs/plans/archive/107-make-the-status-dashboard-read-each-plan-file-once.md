@@ -379,3 +379,5 @@ no correctness issue in old-vs-new runs (identical exit codes and output
 except the required separator error) and two minor findings, both fixed: the
 timing note now reports full-backlog figures, and a stale `fm_get` comment
 was corrected.
+
+**Commit:** `02f3464` - `perf(status): read each plan's frontmatter once per command`
