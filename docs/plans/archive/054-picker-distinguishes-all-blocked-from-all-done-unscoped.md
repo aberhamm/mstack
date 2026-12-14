@@ -399,3 +399,5 @@ backlog-data issue the old picker hid.
 - `skills/mstack-run/references/progress-format.md` (modified)
 - `README.md` (modified)
 - `CHANGELOG.md` (modified)
+
+**Commit:** `600fef9` - `fix(pick-next): report stuck plans instead of claiming all done`
