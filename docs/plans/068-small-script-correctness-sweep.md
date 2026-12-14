@@ -2,178 +2,323 @@
 id: 068
 title: Small-script correctness sweep with smoke coverage
 status: pending
-blocked-by: [101]
+blocked-by: [107]
 priority: 26
 goal: audit-remediation-roadmap
 allows-migrations: false
 needs-review: none
+review-required: eng
 created: 2026-07-30
 qa: automated
+reviews:
+  - type=eng verdict=approved date=2026-12-13 by=plan-eng-review
 ---
+
+## Plain-English Summary
+
+Three small mstack helpers fail in ways that look like something else.
+`/mstack-status` exits with an error and prints nothing at all when no
+finished plan records a completion date, so the dashboard looks broken
+rather than reporting a missing field. `checkpoint.sh prune`, which
+`/mstack-run` calls at startup, reports failure on the normal path where
+nothing was old enough to delete. And the retroactive review audit, the
+backstop that catches completions made with `git commit --no-verify`, can
+look clean when it never ran: run from a directory with no plans folder it
+exits 0 with no output, and when it crashes the dashboard drops the audit
+section exactly as it does for a clean result. The outcome: the dashboard
+always renders, prune succeeds when there was nothing to prune, a missing
+plans folder is an error, and a crashed audit is shown on the dashboard as
+unavailable instead of clean.
+
+**What changes in the code:** `status.sh`'s `cmd_dashboard` stops aborting
+when no done plan has a `completed:` date and branches the audit section on
+`review-gate.sh audit`'s exit code instead of its output text;
+`checkpoint.sh`'s `cmd_prune` returns 0 when no review was old enough to
+delete; `review-gate.sh`'s and `waiver.sh`'s `cmd_audit` stop on a missing
+plans directory instead of exiting 0.
+
+**Out of scope:** the items the 2026-07-31 triage dropped (listed under
+Design), anything already landed (the `health-reach.sh` exact match), and
+`lib.sh`, which this plan no longer touches.
 
 ## Requirements
 
-An audit of the small helpers under `skills/mstack-run/scripts/` reproduced a
-cluster of latent bugs: crashes under `set -euo pipefail` on ordinary inputs,
-a false-green substring match in the very script whose job is preventing false
-greens, a hardcoded exit-code constant outside `lib.sh`'s central table, a
-gate self-block hazard, an unsafe word-split, and triplicated helper
-definitions. None currently has smoke coverage, so each could regress
-silently. This plan fixes them and adds a smoke suite that pins the fixed
-behaviors, wired into the same CI surface as the existing suites.
+Who hits it: anyone running `/mstack-status`, `/mstack-run` (Step 1
+"Prune stale checkpoints") or `/mstack-plan-doctor` (its retroactive review
+audit). Measured 2026-12-13 in a throwaway clone of this repository with
+plan 107's working-tree changes copied over, Git Bash, each fixture a fresh
+git repository:
 
-**Acceptance criteria**
+| Fixture | Today | After this plan |
+|---|---|---|
+| A. one plan, `status: done`, no `completed:` line; `status.sh dashboard` | rc 1, 0 bytes stdout, 0 bytes stderr | rc 0, full dashboard, `  001: Done no date  done   ?` under recent completions, no `Last activity:` line |
+| B. `.mstack/checkpoints/` and an empty `.mstack/reviews/`; `checkpoint.sh prune` | prints `pruned 0 old checkpoints`, rc 1 | same line, rc 0 |
+| C. `review-gate.sh audit` from a directory with no `docs/plans/` or `plans/` (outside any repository) | rc 0, no output: reads as a clean audit | nonzero, an `error:` line on stderr naming the missing plans directory |
+| D. an archived done plan whose `waivers:` entry contains a RS byte (0x1e); `review-gate.sh audit` exits 1 with a parse error on stderr; `status.sh dashboard` | dashboard rc 0, no audit section: identical to a clean audit | dashboard rc 0, prints a `Review audit: UNAVAILABLE` line naming the exit code |
 
-- [ ] `status.sh` line 172: `grep -o '[0-9]\{4\}-...' | head -1` over
-      `$recent_done` no longer aborts the whole dashboard (exit 1, zero
-      output) when a `done` plan lacks a `completed:` date — guarded with
-      `|| true` so pipefail cannot kill the script.
-- [ ] `status.sh` line 166: `git branch --show-current 2>/dev/null || echo unknown`
-      prints a blank Branch on detached HEAD because the command exits 0 with
-      empty output, so `|| echo unknown` never fires — replaced with an
-      explicit emptiness check that substitutes `unknown`.
-- [ ] `checkpoint.sh` line 98: `[ "$rcount" -gt 0 ] && echo ...` as the last
-      statement of `cmd_prune`'s review-dir branch makes `prune` exit 1 on the
-      normal zero-pruned path — converted to `if/fi` with an explicit
-      `return 0`.
-- [ ] `health-reach.sh` line 155: `grep -qF -- "$f"` substring-matches, so a
-      declared `tests/test_x.py` matches a collected `other/tests/test_x.py`
-      and reports a false REACHABLE — replaced with `grep -qxF` (whole-line).
-- [ ] `health-reach.sh` line 97: `sed -E "s|^$root/||"` treats `$root` as a
-      regex; a repo path containing sed/regex metacharacters breaks the strip —
-      replaced with a literal-prefix strip (shell `${var#"$root"/}` per line
-      or equivalent non-regex mechanism).
-- [ ] `seam-check.sh` line 24 hardcodes `EXIT_STALE_SEAM=20` outside `lib.sh`'s
-      central exit-code table (which today jumps 15 → 21) — the constant moves
-      to `lib.sh` and `seam-check.sh` uses the sourced value.
-- [ ] `review-gate.sh` `cmd_assert_work_committed` (~line 363): if `.mstack/`
-      is ever not gitignored, its own `.mstack/pre-dirty-<id>.txt` baseline
-      file reads as stray dirt and permanently blocks every completion —
-      ONLY the gate's own baseline artifacts (`.mstack/pre-dirty-*.txt`) are
-      excluded from the stray set: plan 039's invariant is all
-      plan-attributable dirt minus baseline, and a consumer repo that
-      deliberately tracks other `.mstack` paths must still have
-      plan-attributable changes there flagged.
-- [ ] `lib.sh` `kv_get` (lines 513-521): `for tok in $kv` word-splits with
-      globbing on, so a token like `verdict=a*` pathname-expands — guarded
-      with a local `set -f` / restore.
-- [ ] Dedup: `normalize_id` exists at `lib.sh:255`, `pick-next.sh:48`, and
-      `status.sh:11`; `fm_get` at `lib.sh:218` and `pick-next.sh:146` (which
-      shadows it despite sourcing lib.sh). The lib.sh copies stay; the
-      `status.sh` shadows are deleted. See Out of scope for pick-next.sh.
-- [ ] New `misc-scripts-smoke.sh` covers: status.sh no-completed-date crash
-      case, checkpoint prune zero-pruned exit code, seam-check constant
-      sourced from lib.sh, health-reach exact-match (declared file vs
-      same-suffix sibling).
-- [ ] `misc-scripts-smoke.sh` AND the existing `handoff.sh self-test` (which
-      passes today but is invisible to CI) are registered in the suite list
-      of `skills/mstack-run/scripts/repo-smoke.sh`, the single runner plan
-      101 creates; the hooks and AGENTS.md no longer carry a suite list.
-      `handoff.sh self-test` takes an argument, so it runs as its own step
-      after the `<name>.sh` loop with the same environment scrubbing.
+Why A: `cmd_dashboard` takes the last-activity date with `echo
+"$recent_done" | grep -o '<date>' | head -1` inside a plain assignment
+under `set -euo pipefail`. Every done plan contributes its `completed:`
+value or `?`; when none has a date, `grep` exits 1, `pipefail` makes the
+assignment fail, and `set -e` kills the script before any `echo`. One dated
+done plan anywhere in the backlog hides it.
+
+Why B: `cmd_prune`'s review-directory branch ends on `[ "$rcount" -gt 0 ]
+&& echo ...`, the last command in the function, so a zero count makes the
+function, and the script, return 1. Without a `.mstack/reviews/` directory
+the branch is skipped and prune returns 0.
+
+Why C: `cmd_audit` in `review-gate.sh` opens with `pdir="$(plans_dir
+2>/dev/null)" || exit 0`. `plans_dir` fails only when neither `docs/plans/`
+nor `plans/` exists under the repo root (`repo_root` falls back to `$PWD`
+outside a repository), so a wrong working directory reports all-clean.
+`waiver.sh`'s `cmd_audit` has the same line; `review-gate.sh` only calls it
+after its own `plans_dir` succeeded, so it matters only for direct calls.
+Every documented caller (`status.sh`, which already exits 2 with "No plans
+directory found.", and `/mstack-plan-doctor`) runs where a plans directory
+exists; no hook runs the audit.
+
+Why D: `cmd_dashboard` captures `review-gate.sh audit 2>/dev/null || true`
+and prints the section only when stdout is non-empty. A crash prints
+nothing to stdout, so it renders exactly like a clean audit. The audit
+reads `waivers`, which the dashboard's own `plan_records` call does not, so
+the dashboard can succeed while the audit fails. Exit codes the audit uses
+on purpose: 0 (clean, or an informational `completed under waiver:` list)
+and `EXIT_GATE_AUDIT_FOUND` (27, offenders printed).
+
+Already landed, removed from scope: the `health-reach.sh` substring match
+(`grep -qF` → `grep -qxF` in `cmd_reach`'s reachability check) landed in
+`7fbedec` (2026-08-31, "Fix mstack plan validation under pipefail").
+
+Acceptance criteria:
+
+- [ ] Fixture A: `status.sh dashboard` exits 0 and prints the dashboard,
+      with `  Done:        1 plans`, the done plan listed with `?` as its
+      date, and no `Last activity:` line.
+- [ ] With at least one dated done plan, the `Last activity:` line is
+      unchanged (still the first date in path order, as plan 107 pins).
+- [ ] Fixture B: `checkpoint.sh prune` exits 0 and prints exactly
+      `pruned 0 old checkpoints`. With a review file older than 30 days it
+      still prints `pruned 1 old reviews` and exits 0.
+- [ ] Fixture C: `review-gate.sh audit` exits nonzero, prints nothing on
+      stdout, and prints an `error:` line on stderr naming the missing
+      plans directory. `waiver.sh audit` behaves the same from the same
+      directory.
+- [ ] In a repository with a plans directory, `review-gate.sh audit` and
+      `waiver.sh audit` exit codes and output are unchanged (every existing
+      `waiver-smoke.sh` and `status-smoke.sh` audit assertion passes).
+- [ ] Fixture D: `status.sh dashboard` exits 0 and prints
+      `  Review audit: UNAVAILABLE (review-gate.sh audit exited 1); run it directly to see why`.
+- [ ] When the audit exits 0 or 27, the dashboard's audit section is
+      unchanged: printed when stdout is non-empty, with `audit:` header
+      lines filtered as today; omitted when the audit is clean. The pinned
+      dashboard in `status-smoke.sh` (which includes an audit offender)
+      passes unchanged.
+- [ ] Fixtures A, C and D are cases in `status-smoke.sh`,
+      `review-gate-smoke.sh` and `waiver-smoke.sh`; fixture B is a case in
+      a new `checkpoint-smoke.sh`, committed executable and listed in the
+      `suites` array of `repo-smoke.sh`. Each case fails against today's
+      scripts; the worker records the failing runs in Implementation Notes.
+- [ ] `skills/mstack-status/SKILL.md`'s Review audit paragraph names the
+      `UNAVAILABLE` line, and `CHANGELOG.md` records the fixes under
+      Unreleased, Fixed.
 
 ## Design
 
-Each fix is a minimal, local edit; no behavior changes beyond the bug. One
-structural note: `seam-check.sh` does NOT currently source `lib.sh` (it only
-"mirrors lib.sh fallback behavior", line 38) — the constant move therefore
-requires adding the standard `SCRIPT_DIR` + `source "$SCRIPT_DIR/lib.sh"`
-preamble used by checkpoint.sh/status.sh; lib.sh is side-effect-free to
-source. The new smoke suite follows the existing pattern (self-contained, deterministic,
-seconds to run, exits nonzero on first failure) using temp fixtures under
-`mktemp -d`. Suites are registered in `repo-smoke.sh` only (plan 101 moved
-the list out of both hook copies and AGENTS.md), so this plan does not edit
-the hooks. The full delegated run must stay under plan 101's 300 s WSL
-limit; record the WSL wall time after adding the suites. The new script must
-be committed executable: `chmod +x` + `git update-index --chmod=+x`.
+Each fix is a local edit to one function; no output changes beyond the
+bug.
+
+**`status.sh` last activity.** In `cmd_dashboard`, end the pipeline inside
+the command substitution with `|| true`, so a no-match leaves
+`last_activity_date` empty and the existing `if [ -n "$last_activity_date"
+]` skips the `Last activity:` line. The first-date-in-path-order rule plan
+107 pinned is kept.
+
+**`status.sh` audit section.** Capture the exit code instead of discarding
+it:
+
+```bash
+local audit_out="" audit_rc=0
+audit_out="$(bash "$SCRIPT_DIR/review-gate.sh" audit 2>/dev/null)" || audit_rc=$?
+```
+
+Print the existing section when `audit_out` is non-empty (unchanged). When
+`audit_rc` is neither 0 nor `$EXIT_GATE_AUDIT_FOUND`, also print a blank
+line and `  Review audit: UNAVAILABLE (review-gate.sh audit exited
+$audit_rc); run it directly to see why`. The dashboard's own exit code is
+unchanged: it is a read-only report, and the line is what the operator
+sees. A nonzero exit that is not 27 is not laundered into findings here;
+`review-gate.sh` mapping a `waiver.sh` failure to 27 stays as it is (that
+path fails closed).
+
+**`checkpoint.sh` prune.** In `cmd_prune`, replace the trailing `[
+"$rcount" -gt 0 ] && echo ...` with an `if … fi`, so the function returns
+the status of the last command that ran.
+
+**Audit without a plans directory.** In `review-gate.sh` and `waiver.sh`
+`cmd_audit`, replace `pdir="$(plans_dir 2>/dev/null)" || exit 0` with a
+`die` naming `docs/plans/` or `plans/` under `$(repo_root)`. `die` is
+`lib.sh`'s (`error: …` on stderr, exit 1), already sourced by both.
+
+**Tests.** Each new case is written first and run against the unchanged
+script; it must fail.
+
+- `status-smoke.sh`, using its `new_repo`, `plan` and `fixture_commit`
+  helpers: fixture A (rc 0, the done line with `?`, no `Last activity:`),
+  and fixture D (an archived done plan with `$'  - category=lint\036x'`
+  under `waivers:`; rc 0 and the `UNAVAILABLE` line). Fixture D's RS byte
+  is in `waivers`, which the dashboard's own read does not request; a
+  separator in a field the dashboard reads would fail the dashboard first,
+  which the existing invalid-delimiter case already pins.
+- `checkpoint-smoke.sh` (new): a temp git repo with
+  `.mstack/checkpoints/` and an empty `.mstack/reviews/`; `prune` exits 0
+  with exactly `pruned 0 old checkpoints`. A second case backdates one
+  review file past 30 days (`touch -d`, falling back to `touch -t` for
+  BSD) and expects `pruned 1 old reviews`, rc 0. Follow the existing suite
+  pattern: self-contained, `mktemp -d` fixtures, nonzero on first failure.
+  Commit it executable (`chmod +x`, `git update-index --chmod=+x`);
+  `script-mode-smoke.sh` enforces this.
+- `review-gate-smoke.sh`: fixture C, from a `mktemp -d` directory that is
+  not a repository and has no plans directory.
+- `waiver-smoke.sh`: the same for `waiver.sh audit`.
+
+Registering one more suite in `repo-smoke.sh` adds one short parallel job;
+plan 101's 300 s WSL limit is not at risk.
 
 Testing approach: unit-only
 
 **Files expected to change:**
 
-- `skills/mstack-run/scripts/status.sh`: pipefail guard, branch check, dedup
-- `skills/mstack-run/scripts/checkpoint.sh`: prune return code
-- `skills/mstack-run/scripts/health-reach.sh`: exact match + literal strip
-- `skills/mstack-run/scripts/seam-check.sh`: use lib.sh constant
-- `skills/mstack-run/scripts/lib.sh`: add `EXIT_STALE_SEAM=20`, `kv_get` set -f
-- `skills/mstack-run/scripts/review-gate.sh`: exclude `.mstack/pre-dirty-*.txt`
-  from stray set
-- `skills/mstack-run/scripts/misc-scripts-smoke.sh`: NEW smoke suite
-- `skills/mstack-run/scripts/repo-smoke.sh`: register `misc-scripts-smoke`
-  and `handoff.sh self-test`
+- `skills/mstack-run/scripts/status.sh`: `cmd_dashboard` last-activity
+  pipeline and audit section.
+- `skills/mstack-run/scripts/checkpoint.sh`: `cmd_prune` return code.
+- `skills/mstack-run/scripts/review-gate.sh`: `cmd_audit` missing plans
+  directory.
+- `skills/mstack-run/scripts/waiver.sh`: `cmd_audit` missing plans
+  directory.
+- `skills/mstack-run/scripts/status-smoke.sh`: fixtures A and D.
+- `skills/mstack-run/scripts/review-gate-smoke.sh`: fixture C.
+- `skills/mstack-run/scripts/waiver-smoke.sh`: fixture C for `waiver.sh`.
+- `skills/mstack-run/scripts/checkpoint-smoke.sh`: NEW, fixture B.
+- `skills/mstack-run/scripts/repo-smoke.sh`: `checkpoint-smoke` in
+  `suites`.
+- `skills/mstack-status/SKILL.md`: Review audit paragraph.
+- `CHANGELOG.md`: Unreleased, Fixed.
 
-**Out of scope:** `learnings.sh` — existing plan 044 deletes that whole file;
-fixing its bugs first is wasted work. The `pick-next.sh` copies of
-`normalize_id`/`fm_get` — plans 054-056 also touch pick-next.sh; this plan's
-dedup is scoped to status.sh only, noting the pick-next dedup may already be
-done by the time this runs (if not, leave a TODO comment, don't edit).
+**Out of scope:**
+
+- `lib.sh`. Its `json_get` reader and the `EXIT_HEALTH_INTERNAL` comment
+  belong to plan 064. The `kv_get` glob guard was dropped by the 2026-07-31
+  triage (it needs a `*` in a reviews value and a matching file in the
+  working directory).
+- Dropped by the 2026-07-31 triage, not revived: the
+  `.mstack/pre-dirty-*.txt` exclusion in `cmd_assert_work_committed`
+  (`.mstack/` is gitignored), the `normalize_id`/`fm_get` dedup (no
+  behavioural defect), the `sed` regex in `health-reach.sh`'s `_collect`,
+  moving `EXIT_STALE_SEAM=20` from `seam-check.sh` into `lib.sh` (no
+  behavioural defect), the blank `Branch:` on a detached HEAD (cosmetic),
+  and registering `handoff.sh self-test` in `repo-smoke.sh` (coverage, not
+  a correctness bug).
+- `learnings.sh` (plan 044 deletes it).
+- `review-gate.sh` mapping a failing `waiver.sh audit` to exit 27: it fails
+  closed.
+- The dashboard's exit code when the audit is unavailable.
 
 ## Tasks
 
-1. Apply the six single-file fixes (status.sh x2, checkpoint.sh,
-   health-reach.sh x2, seam-check.sh + lib.sh constant move).
-2. Add the `kv_get` glob guard in lib.sh and the `.mstack/pre-dirty-*.txt`
-   baseline exclusion in review-gate.sh `cmd_assert_work_committed`.
-3. Delete `status.sh`'s local `normalize_id` (and any other lib.sh shadow in
-   status.sh), relying on the sourced lib.sh copy.
-4. Write `misc-scripts-smoke.sh` pinning the four fixed behaviors; chmod +x
-   and `git update-index --chmod=+x`.
-5. Register `misc-scripts-smoke` and `handoff.sh self-test` in
-   `repo-smoke.sh` and run it in WSL; note the wall time.
-6. Run all smoke suites plus `bash -n` and `shellcheck` over changed scripts.
+1. Add fixtures A and D to `status-smoke.sh`, fixture C to
+   `review-gate-smoke.sh` and `waiver-smoke.sh`, and write
+   `checkpoint-smoke.sh` with fixture B; run each against the unchanged
+   scripts and record the failures.
+2. `status.sh` `cmd_dashboard`: `|| true` on the last-activity pipeline;
+   capture `audit_rc` and print the `UNAVAILABLE` line.
+3. `checkpoint.sh` `cmd_prune`: `if … fi` for the reviews message.
+4. `review-gate.sh` and `waiver.sh` `cmd_audit`: `die` on a missing plans
+   directory.
+5. Make `checkpoint-smoke.sh` executable in the index and add it to
+   `suites` in `repo-smoke.sh`.
+6. Update `skills/mstack-status/SKILL.md` and `CHANGELOG.md`.
+7. Run Verification from Git Bash.
 
 ## Verification
 
 Checks:
 
-- [cmd] `bash skills/mstack-run/scripts/misc-scripts-smoke.sh`
-- [cmd] `bash skills/mstack-run/scripts/handoff.sh self-test`
-- [cmd] `bash skills/mstack-run/scripts/script-mode-smoke.sh`
+- [cmd] `bash skills/mstack-run/scripts/status-smoke.sh`
+- [cmd] `bash skills/mstack-run/scripts/checkpoint-smoke.sh`
 - [cmd] `bash skills/mstack-run/scripts/review-gate-smoke.sh`
-- [cmd] `bash skills/mstack-run/scripts/health-reach-smoke.sh`
-- [cmd] `bash skills/mstack-run/scripts/plan-ref-smoke.sh`
-- [cmd] `bash skills/mstack-run/scripts/hook-chain-smoke.sh`
-- [cmd] `grep -q 'EXIT_STALE_SEAM=20' skills/mstack-run/scripts/lib.sh`
-- [cmd] `bash skills/mstack-run/scripts/verify-lint-smoke.sh`
-- [cmd] `bash skills/mstack-run/scripts/wrapup-scan-smoke.sh`
-- [cmd] `grep -q 'misc-scripts-smoke' skills/mstack-run/scripts/repo-smoke.sh && grep -q 'self-test' skills/mstack-run/scripts/repo-smoke.sh`
-- [cmd] `bash skills/mstack-run/scripts/repo-smoke.sh` (in WSL, per plan 101)
-- [cmd] `! grep -n 'normalize_id()' skills/mstack-run/scripts/status.sh`
-- [cmd] `bash -n skills/mstack-run/scripts/*.sh`
+- [cmd] `bash skills/mstack-run/scripts/waiver-smoke.sh`
+- [cmd] `bash skills/mstack-run/scripts/script-mode-smoke.sh`
+- [cmd] `bash -n skills/mstack-run/scripts/status.sh && bash -n skills/mstack-run/scripts/checkpoint.sh && bash -n skills/mstack-run/scripts/review-gate.sh && bash -n skills/mstack-run/scripts/waiver.sh`
+- [cmd] `shellcheck skills/mstack-run/scripts/status.sh skills/mstack-run/scripts/checkpoint.sh skills/mstack-run/scripts/review-gate.sh skills/mstack-run/scripts/waiver.sh skills/mstack-run/scripts/status-smoke.sh skills/mstack-run/scripts/checkpoint-smoke.sh skills/mstack-run/scripts/review-gate-smoke.sh skills/mstack-run/scripts/waiver-smoke.sh`
+- [cmd] `grep -q 'checkpoint-smoke' skills/mstack-run/scripts/repo-smoke.sh`
+- [cmd] `! grep -nF 'audit 2>/dev/null || true' skills/mstack-run/scripts/status.sh`
+- [cmd] `! grep -nF 'plans_dir 2>/dev/null)" || exit 0' skills/mstack-run/scripts/review-gate.sh skills/mstack-run/scripts/waiver.sh`
+- [cmd] `grep -q 'UNAVAILABLE' skills/mstack-status/SKILL.md`
 
-## Backlog amendment (2026-07-31)
+## Eng Review (2026-12-13)
 
-This plan now ABSORBS the two cheap fail-open fixes salvaged from
-plan 060 (audit recovers required set from history), which is skipped — the
-git-history archaeology was dropped but these two are real and ~10 lines
-total:
+### Decision ledger
 
-- `review-gate.sh cmd_audit` opens with `plans_dir 2>/dev/null || exit 0`, so
-  running the audit from the wrong working directory reports all-clean.
-- `status.sh:240` captures the audit with `2>/dev/null || true` and then
-  branches on STDOUT TEXT, so a crashed audit renders as verified. Branch on
-  the exit code instead.
+No decisions needed: every finding had one clear fix.
 
-## Triage amendment (2026-07-31)
+Corrections applied (native outside review, no `codex` on this machine;
+probes ran in a throwaway clone with plan 107's working-tree changes copied
+over, Git Bash):
 
-SCOPE NARROWED to the five items verified real on 2026-07-31. Two
-were reproduced end to end:
+- The Requirements, Design, Tasks and Verification still described the
+  original eleven-item sweep; only the 2026-07-31 triage amendment at the
+  bottom narrowed it to five, so a worker reading top-down would have built
+  the dropped items (`kv_get`, `EXIT_STALE_SEAM`, dedup, `pre-dirty`, a
+  `misc-scripts-smoke.sh`). Rewritten to the readiness format around the
+  surviving items, both amendments folded in (High).
+- Every item cited line numbers (`status.sh:172`, `:166`, `:240`,
+  `checkpoint.sh:98`, `health-reach.sh:155`) that plan 107's rewrite of
+  `status.sh` moved; functions named instead (High).
+- The `health-reach.sh` exact match already landed in `7fbedec`; dropped
+  (Medium).
+- The `status.sh` crash premise changed under plan 107: today it fires only
+  when no done plan has a `completed:` date (any dated plan hides it), not
+  when one lacks it. Fixture A states the real trigger (Medium).
+- The wrong-cwd audit fix had no defined behaviour; it is now an `error:`
+  and exit 1, applied to `waiver.sh`'s identical guard too so a direct call
+  cannot stay silent (Medium).
+- The audit-capture fix said "branch on the exit code" without saying what
+  to print or how exit 27 and an informational exit-0 listing are kept;
+  defined, with the dashboard's exit code left alone (Medium).
+- `blocked-by: [101]` is satisfied (101 is done, archived in `0697bd7`);
+  the plan now builds on plan 107's `status.sh`, `review-gate.sh` and
+  `waiver.sh`, so it is blocked by 107 instead (Low).
+- The plan listed `lib.sh` under files to change; it no longer touches it.
+  `json_get` and the `EXIT_HEALTH_INTERNAL` comment belong to plan 064
+  alone (Low).
 
-- `status.sh:172` — a `done` plan with no `completed:` date makes a bare
-  `grep` fail under `set -euo pipefail`, and the dashboard exits 1 with zero
-  stdout AND zero stderr. Looks like a broken tool, not a bug.
-- `checkpoint.sh:98` — `cmd_prune` ends on `[ "$rcount" -gt 0 ] && echo ...`,
-  so `prune` returns 1 on the normal zero-pruned path.
-- `health-reach.sh:155` — `grep -qF` where it needs `-qxF`; a substring match
-  inside the script whose only job is preventing false greens.
-- `review-gate.sh` audit — `plans_dir 2>/dev/null || exit 0` makes a
-  wrong-cwd run report all-clean (salvaged from dropped plan 060).
-- `status.sh:240` — captures the audit with `|| true` then branches on STDOUT
-  TEXT, so a crashed audit renders identically to a clean one. Branch on the
-  exit code (salvaged from dropped plan 060).
+Failing today, measured as in Requirements: fixture A gives rc 1 with 0
+bytes on stdout and stderr (control with one dated done plan: rc 0);
+fixture B gives rc 1 after `pruned 0 old checkpoints` (control without
+`.mstack/reviews/`: rc 0); fixture C gives rc 0 with no output; fixture D
+gives an audit rc 1 with `waivers contains a reserved record separator` on
+stderr while the dashboard exits 0 with no audit section.
 
-DROP these four from the original list: the `.mstack/pre-dirty-*.txt` exclusion
-(premise is "if .mstack/ is ever not gitignored" — it is, at `.gitignore:6`),
-the `normalize_id`/`fm_get` dedup (no behavioral defect), the `health-reach.sh`
-sed-regex-in-path item, and the `kv_get` glob item (needs a `*` in a reviews
-value AND a matching file in cwd).
+Overlap with other pending plans: 064 owns `lib.sh` and `health-check.sh`;
+none shared. 107 owns the `plan_records` reads in `status.sh`,
+`review-gate.sh` and `waiver.sh` and the `status-smoke.sh` suite; this plan
+lands after it and adds cases without changing its pinned output. 054 edits
+`pick-next.sh` (`status.sh`'s Next-ready branch reads its exit code but 054
+does not edit `status.sh`). 074 also adds a suite to `repo-smoke.sh`'s
+`suites` array; each plan owns its own entry, and a merge keeps both. 073
+and 103 share no files (103 edits Step 9 of `skills/mstack-run/SKILL.md`
+and `prune.sh`'s smoke, not `checkpoint.sh prune`).
+
+Checked with no finding: no hook or skill depends on `review-gate.sh audit`
+exiting 0 without a plans directory; `/mstack-run` reads nothing from
+`checkpoint.sh prune` but its exit status.
+
+Approval readiness: PASS.
+
+### What already exists
+
+- `status-smoke.sh` (plan 107) has `new_repo`, `plan` and `fixture_commit`
+  helpers and already pins the dashboard with an audit offender.
+- `lib.sh`'s `die` prints `error: …` and exits 1.
+- `script-mode-smoke.sh` fails any tracked script not committed 100755.
