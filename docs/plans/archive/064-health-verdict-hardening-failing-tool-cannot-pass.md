@@ -369,3 +369,5 @@ its existing line-141 `file://` shallow clone, before the new case, at HEAD
 too). Worker review found one low issue (SC2337 pipe race in the new
 `rule-toggle-smoke.sh` case), fixed; the independent reviewer approved with
 no findings at confidence 7 or above.
+
+**Commit:** `485c29b` - `fix(health): a failing tool can no longer pass the health gate`
