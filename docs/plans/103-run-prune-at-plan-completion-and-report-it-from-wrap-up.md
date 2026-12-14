@@ -1,7 +1,7 @@
 ---
 id: 103
 title: Run prune at plan completion and report it from wrap-up
-status: pending
+status: in-progress
 blocked-by: [102]
 priority:
 goal: prune-mstack-run-state
