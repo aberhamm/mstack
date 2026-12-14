@@ -6,11 +6,13 @@ blocked-by: []
 priority:
 goal: manifest-terminal-scan-follows-archived-plans
 allows-migrations: false
-needs-review: eng
+needs-review: none
 review-required: eng
 created: 2026-12-13
-reviewed: false
+reviewed: true
 qa: automated
+reviews:
+  - type=eng verdict=approved date=2026-12-13 by=plan-eng-review
 ---
 
 ## Plain-English Summary
@@ -25,7 +27,10 @@ finished is not counted. The progress check then sees no new finished plan and
 stops the run with `ANOMALY: no_progress` after every successful plan.
 Separately, the goal-completion cleanup in Step 7a item 10 runs before this
 update, so on the last plan it sees one terminal id too few and never deletes
-the manifest. This plan moves that cleanup into Step 7c2.
+the manifest. A delete placed after the update would not stick either: the
+goal's final turn runs Step 1b, which recreates the missing manifest, before
+the picker reports exit 10. This plan moves the cleanup into Step 2's exit-10
+branch.
 The outcome: the finished-plan scan reads each plan from where it is now, so a
 plan that completes and is archived counts as finished in the same iteration.
 
@@ -85,13 +90,21 @@ Acceptance criteria:
       `jq.exe` (CRLF line endings) is first on PATH, and when run from a
       subdirectory of the repo.
 - [ ] `cmd_update` no longer adds `"<id>\r"` keys to `.plans` under CRLF jq.
-- [ ] Goal-completion cleanup moves from Step 7a item 10 into Step 7c2, after
-      the anomaly block. When every scoped id is terminal after `update`,
-      `manifest.sh delete` runs. Step 7a item 10 is removed and its successors
-      renumbered. Item 10 ran before `update` and compared the stale
-      `terminal_ids` count, so it never fired on the last plan, and never ran
-      at all on the 7b path. (Observed live 2026-12-13: after plan 068 closed
-      scope `068,103`, the manifest was still present and was deleted by hand.)
+- [ ] Goal-completion cleanup moves from Step 7a item 10 into Step 2's
+      exit-10 branch: when `SCOPE_IDS` is set and the picker exits 10,
+      `manifest.sh delete` runs. Step 7a item 10 is removed, item 11 becomes
+      item 10, and the two "step 11" references in item 9
+      (`SKILL.md:1256`, `SKILL.md:1263`) become "step 10". Item 10 ran before
+      `update` and compared the stale `terminal_ids` count, so it never fired
+      on the last plan, and never ran at all on the 7b path. Any delete inside
+      the iteration is undone on the goal's final turn, because Step 1b
+      recreates a missing manifest before the picker runs. Exit 10 also covers
+      a scope that ends with a `skipped` plan, which `terminal` never counts.
+      (Observed live 2026-12-13: after plan 068 closed scope `068,103`, the
+      manifest was still present and was deleted by hand.)
+- [ ] README's manifest section says the manifest is deleted when the scoped
+      goal completes (the picker finds every scoped plan done, failed or
+      skipped).
 
 ## Design
 
@@ -101,11 +114,13 @@ Acceptance criteria:
   header usage comment.
 - `skills/mstack-run/scripts/manifest.sh`: `cmd_update`'s `scope_ids` read
   (`manifest.sh:156`) switches to the `jq -j` form.
-- `skills/mstack-run/SKILL.md`: Step 7c2 snippet; Step 7a item 10 (removed,
-  successors renumbered).
+- `skills/mstack-run/SKILL.md`: Step 7c2 snippet; Step 2's exit-10 branch
+  (goal-completion delete); Step 7a item 10 removed, item 11 renumbered to 10,
+  and the "step 11" references at `SKILL.md:1256` and `SKILL.md:1263` updated.
 - `skills/mstack-run/scripts/manifest-smoke.sh` (new, `100755`).
 - `skills/mstack-run/scripts/repo-smoke.sh`: register `manifest-smoke`.
-- `README.md`: `terminal_ids` line.
+- `README.md`: `terminal_ids` line; manifest deletion sentence
+  (`README.md:669`).
 - `CHANGELOG.md`: Unreleased entry.
 
 `cmd_terminal` reads `scope_ids` with one `jq -j '.scope_ids | join(" ")'
@@ -120,16 +135,22 @@ stay in `cmd_update`, which Step 7c2 still calls next. `cmd_update`'s own
 `scope_ids` read (`manifest.sh:156`) switches to the same `jq -j` form, so it
 stops adding `"801\r"` keys to `.plans`.
 
-Step 7c2, after the anomaly block's closing `fi`:
+Step 2's `case $PICKER_EXIT` block, exit-10 branch (`SKILL.md:545`):
 
-```bash
-  # Goal complete: every scoped id is terminal after this update. Runs here,
-  # not in Step 7a, because only now does terminal_ids include this plan.
-  if bash "$SKILL_DIR/scripts/manifest.sh" read 2>/dev/null \
-    | jq -e '(.terminal_ids | length) >= (.scope_ids | length)' >/dev/null; then
-    bash "$SKILL_DIR/scripts/manifest.sh" delete
-  fi
 ```
+  10) # All plans (or all scoped plans) are done
+      # Goal complete: the picker found every scoped plan done, failed or
+      # skipped. Delete the manifest here, not in Step 7a or 7c2: this turn's
+      # Step 1b has just recreated it, and only the picker counts skipped.
+      [ -z "$SCOPE_IDS" ] || bash "$SKILL_DIR/scripts/manifest.sh" delete
+      # Run the final validation pass, then the simplify pass and
+      # completion notification (Step 8),
+      # print "Backlog clear." and exit.
+      ;;
+```
+
+Exit 12 (nothing pickable, scope not finished) keeps the manifest, the same
+way an anomaly does.
 
 Other readers of the stored paths are unaffected: `path_divergence`
 (`manifest.sh:306-312`) excludes terminal ids, `handoff.sh` reads only
@@ -156,13 +177,12 @@ plan does not wait on them. If 076 is revived, its unscoped loop calls the same
      `terminal`, `update`, `check`) gives `801` and an empty `check`;
    - jq output with CRLF line endings: a `jq` shim placed first on `PATH` that
      rewrites each LF as CRLF; `terminal` still lists every terminal id;
-   - run from a subdirectory of the repo: same output as from the root;
-   - goal completion: two-plan scope, both terminal after the second
-     iteration's Step 7c2: the manifest is deleted.
+   - run from a subdirectory of the repo: same output as from the root.
    Confirm the archive case fails against today's snippet logic before step 2.
 2. Add `cmd_terminal` and its dispatch line.
 3. Replace the Step 7c2 loop with the one-line call; add the goal-completion
-   delete after the anomaly block; remove Step 7a item 10 and renumber.
+   delete to Step 2's exit-10 branch; remove Step 7a item 10, renumber item 11
+   to 10, and update the two "step 11" references in item 9.
 4. Register `manifest-smoke` in `repo-smoke.sh`'s suite list; commit it
    `100755` (`script-mode-smoke.sh` already checks every tracked `*.sh`).
 5. README and CHANGELOG.
@@ -176,6 +196,8 @@ plan does not wait on them. If 076 is revived, its unscoped loop calls the same
 - [assert] `grep -c 'manifest.sh" terminal)' skills/mstack-run/SKILL.md` contains 1
 - [assert] `grep -c 'manifest-smoke' skills/mstack-run/scripts/repo-smoke.sh` contains 1
 - [assert] `grep -n 'terminal_ids' README.md` contains blocked
+- [assert] `grep -c 'found every scoped plan done' skills/mstack-run/SKILL.md` contains 1
+- [assert] `grep -c 'step 11' skills/mstack-run/SKILL.md` contains 0
 
 ## Eng Review (2026-12-13)
 
@@ -190,11 +212,30 @@ including `manifest-smoke ok`). Five findings, all applied in this revision:
    WSL, so only the shim catches this.
 2. (P1) The goal-completion delete in Step 7a item 10 runs before Step 7c2's
    `update`, so it never fires on the last plan (reproduced; also seen live).
-   Moved into Step 7c2.
+   Moved into Step 7c2 (superseded by the second pass: Step 2's exit-10
+   branch).
 3. (P2) `fm_get "$file"` failed from a subdirectory under `set -euo pipefail`;
    now `fm_get "$ROOT/$file"`, with a Task 1 case.
 4. (P2) Verification asserts rewritten to the "contains" form so `verify-lint`
    checks output; README assert added.
 5. (P3) Step 7c2 citation updated to `SKILL.md:1473-1488`.
 
-Approval waits on a second pass.
+### Second pass (2026-12-13)
+
+Pass-1 findings F1 and F3-F5 confirmed fixed. Three new findings, applied:
+
+1. (P1) The 7c2 delete did not stick: nothing stops the goal after the last
+   plan, so `/goal` runs one more turn whose Step 1b recreates the missing
+   manifest before the picker exits 10 and Step 8 prints "Backlog clear."
+   (reproduced in a scratch clone: the manifest exists and is `VALID` after
+   that turn). The delete moves to Step 2's exit-10 branch, which runs after
+   Step 1b on the final turn and uses the picker's definition of finished
+   (done, failed or skipped; `terminal` does not count skipped). The 7c2
+   block and its Task 1 case are dropped.
+2. (P2) Answered by 1: the 7c2 `>=` test would never delete when `scope_ids`
+   has duplicates (`cmd_create` does not dedupe, `update` does). Moot with the
+   block gone.
+3. (P3) Removing item 10 renumbers "Do not push" to 10; item 9's two "step 11"
+   references are updated, with an assert.
+
+Verdict: approved (after the reviewer confirmed the applied text).
