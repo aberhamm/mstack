@@ -1,7 +1,7 @@
 ---
 id: 068
 title: Small-script correctness sweep with smoke coverage
-status: pending
+status: in-progress
 blocked-by: [make-the-status-dashboard-read-each-plan-file-once:107]
 priority: 26
 goal: audit-remediation-roadmap
