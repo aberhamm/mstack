@@ -42,7 +42,7 @@ suites=(
   hook-env-smoke pick-next-smoke premise-lint-smoke rule-toggle-smoke
   fixture-lint-smoke brief-content-smoke amendment-repass-smoke
   wrapup-ending-smoke handoff-spawn-smoke install-paths-smoke result-gate-smoke
-  waiver-smoke seam-check-smoke prune-smoke status-smoke
+  waiver-smoke seam-check-smoke prune-smoke status-smoke notify-smoke
 )
 
 # Keep suites with shared writes here, after the isolated batch. The current

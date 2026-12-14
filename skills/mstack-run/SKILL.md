@@ -107,8 +107,13 @@ git rev-parse --show-toplevel >/dev/null 2>&1 || { echo "BAIL: not a git repo"; 
 REPO_ROOT=$(git rev-parse --show-toplevel)
 if [ -f "$REPO_ROOT/.git" ]; then
   WORKTREE_BRANCH=$(git branch --show-current)
-  echo "BAIL: this coordinator requires the primary checkout; current worktree: $REPO_ROOT ($WORKTREE_BRANCH)."
+  BAIL_MESSAGE="BAIL: this coordinator requires the primary checkout; current worktree: $REPO_ROOT ($WORKTREE_BRANCH)."
+  echo "$BAIL_MESSAGE"
   echo "Return to the primary checkout. Preserve this worktree until its owner confirms it is eligible for cleanup."
+  # Notify from the primary checkout: .mstack/ is gitignored, so this
+  # worktree's config has no notify.tool.
+  PRIMARY_ROOT="$(git worktree list --porcelain | awk '/^worktree /{sub(/^worktree /,""); print; exit}')"
+  ( cd "$PRIMARY_ROOT" && bash "$SKILL_DIR/scripts/notify.sh" bail "$BAIL_MESSAGE" )
   exit 1
 fi
 
@@ -117,10 +122,18 @@ git worktree list --porcelain
 
 DEFAULT_BRANCH=$(git symbolic-ref refs/remotes/origin/HEAD 2>/dev/null | sed 's@^refs/remotes/origin/@@')
 DEFAULT_BRANCH=${DEFAULT_BRANCH:-main}
-[ "$(git branch --show-current)" = "$DEFAULT_BRANCH" ] || { echo "BAIL: not on $DEFAULT_BRANCH"; exit 1; }
+if [ "$(git branch --show-current)" != "$DEFAULT_BRANCH" ]; then
+  echo "BAIL: not on $DEFAULT_BRANCH"
+  bash "$SKILL_DIR/scripts/notify.sh" bail "BAIL: not on $DEFAULT_BRANCH"
+  exit 1
+fi
 
 [ -d docs/plans ] || [ -d plans ] || { echo "no plans dir, nothing to do"; exit 0; }
 ```
+
+The "not a git repo" bail sends no notification: without a repository there
+is no notification config. The other two bails notify as described under
+[Stuck-state notifications](#stuck-state-notifications).
 
 A dirty working tree is **allowed**; this skill coexists with parallel
 user edits. The success/rollback paths in Step 7 use surgical add /
@@ -150,6 +163,10 @@ the barrier in place. Print the failure plainly:
 `mstack-init` (or `./setup` from the mstack source repo), inspect the reported
 diff/error, then re-run.
 ```
+
+Then send that block, joined onto one line, as a `bail` notification (see
+[Stuck-state notifications](#stuck-state-notifications)):
+`bash "$SKILL_DIR/scripts/notify.sh" bail "$MSTACK_NOTIFY_MESSAGE"`.
 
 This is a startup bail like the others in Step 1: do not schedule another
 iteration.
@@ -446,6 +463,42 @@ local failure in its notes. If reporting is unavailable, print a diagnostic and
 continue local execution/checkpointing. The shell wrapper exits before Python,
 credential discovery and network work for disabled/unconfigured bindings.
 
+## Stuck-state notifications
+
+Every place the loop stops, or parks a plan that needs a human, sends one
+notification through `notify.sh` so an unattended run does not stop silently.
+The script reads `notify.tool` and `notify.on` (see `mstack-config`) and
+decides; an unconfigured repo, or an event filtered out by `notify.on`, prints
+nothing and costs nothing. Events: `bail` (Step 1 bails, Step 2 picker
+errors), `blocked` (a parked plan or an all-blocked picker), `failed` (Step
+7b), `anomaly` (Step 7c2), `clear` (Step 8).
+
+The message is the line the site already prints: it carries the plan as
+`NNN: Title` when the site has one, the reason, and the remediation command.
+Use no new wording, and join a multi-line block onto one line. Pass it as one
+argument, never spliced into command text: a value already in a shell
+variable (`$PICKER_STDERR`, `$BAIL_MESSAGE`) goes in as `"$VAR"`; text you
+write (a title, a reason) is read from a single-quoted heredoc, as for
+Paperclip free text, so quotes, `$` and backticks stay literal:
+
+```bash
+IFS= read -r -d '' MSTACK_NOTIFY_MESSAGE <<'MSTACK_VALUE' || true
+012: Example title — blocked (incomplete spec). Run /mstack-plan-doctor 012 to fix.
+MSTACK_VALUE
+MSTACK_NOTIFY_MESSAGE="${MSTACK_NOTIFY_MESSAGE%$'\n'}"
+bash "$SKILL_DIR/scripts/notify.sh" blocked "$MSTACK_NOTIFY_MESSAGE"
+```
+
+If `notify.sh` prints `NOTIFY_MCP:<tool>`, the next line is the message:
+call that tool with it if the harness exposes the tool; otherwise print one
+diagnostic line (`[mstack] notify: <tool> unavailable; continuing`) and
+continue. A shell command's failure is already reported by `notify.sh`.
+
+A notification never changes the outcome. It runs after the site's commit
+and printed line, it never fails, blocks or retries the iteration, and it
+never changes the commit, the checkpoint or the Step 8 signal. Only a
+misspelled event makes `notify.sh` exit nonzero.
+
 ## Step 2: Pick the next plan
 
 ```bash
@@ -472,11 +525,14 @@ The picker returns distinct exit codes (defined in `lib.sh`):
 |------|---------|--------|
 | 0 | Plan found | Proceed with `$NEXT` as the plan path |
 | 10 | All done | Run final validation pass + simplify pass + completion notification (Step 8), print "Backlog clear." and exit |
-| 11 | Scoped ID not found | Print stderr diagnostic, exit iteration |
-| 12 | All blocked | Print stderr diagnostic (blocked deps), exit iteration |
-| 13 | Dependency cycle | Print stderr diagnostic (cycle path), exit iteration |
-| 14 | Duplicate IDs | Print stderr diagnostic (dup files), exit iteration |
-| 21 | Ambiguous scope name (plan 031's `resolve_plan_ref`) | Print stderr candidate list, exit iteration. Not expected in normal `mstack-run` flow — Step 1b already resolves names to numeric IDs before `SCOPE_IDS` reaches the picker — but the picker also accepts names directly when invoked standalone. |
+| 11 | Scoped ID not found | Print stderr diagnostic, notify `bail`, exit iteration |
+| 12 | All blocked | Print stderr diagnostic (blocked deps), notify `blocked`, exit iteration |
+| 13 | Dependency cycle | Print stderr diagnostic (cycle path), notify `bail`, exit iteration |
+| 14 | Duplicate IDs | Print stderr diagnostic (dup files), notify `bail`, exit iteration |
+| 21 | Ambiguous scope name (plan 031's `resolve_plan_ref`) | Print stderr candidate list, notify `bail`, exit iteration. Not expected in normal `mstack-run` flow — Step 1b already resolves names to numeric IDs before `SCOPE_IDS` reaches the picker — but the picker also accepts names directly when invoked standalone. |
+
+Any other exit code prints the unexpected-code line and notifies `bail` with
+it (see [Stuck-state notifications](#stuck-state-notifications)).
 
 Handle each exit code:
 
@@ -491,27 +547,33 @@ case $PICKER_EXIT in
       ;;
   11) # Scoped ID not found — fatal for this iteration
       echo "[mstack] ERROR: $PICKER_STDERR"
+      bash "$SKILL_DIR/scripts/notify.sh" bail "$PICKER_STDERR"
       # Exit; /goal will see the error and stop.
       ;;
   12) # All remaining scoped plans are blocked by out-of-scope deps
       echo "[mstack] ERROR: $PICKER_STDERR"
+      bash "$SKILL_DIR/scripts/notify.sh" blocked "$PICKER_STDERR"
       # Exit; /goal will see the error and stop.
       ;;
   13) # Dependency cycle detected
       echo "[mstack] ERROR: $PICKER_STDERR"
+      bash "$SKILL_DIR/scripts/notify.sh" bail "$PICKER_STDERR"
       # Exit; /goal will see the error and stop.
       ;;
   14) # Duplicate plan IDs found
       echo "[mstack] ERROR: $PICKER_STDERR"
+      bash "$SKILL_DIR/scripts/notify.sh" bail "$PICKER_STDERR"
       # Exit; /goal will see the error and stop.
       ;;
   21) # Ambiguous scope name (not expected here — Step 1b resolves names
       # before calling the picker — but handled defensively)
       echo "[mstack] ERROR: $PICKER_STDERR"
+      bash "$SKILL_DIR/scripts/notify.sh" bail "$PICKER_STDERR"
       # Exit; /goal will see the error and stop.
       ;;
   *)  # Unexpected exit code — treat as general error
       echo "[mstack] ERROR: picker failed with exit code $PICKER_EXIT"
+      bash "$SKILL_DIR/scripts/notify.sh" bail "picker failed with exit code $PICKER_EXIT"
       # Exit; /goal will see the error and stop.
       ;;
 esac
@@ -664,6 +726,9 @@ If ANY of these are still template placeholders or missing:
    ```
    ${PLAN_ID}: <title> — blocked (incomplete spec). Run /mstack-plan-doctor ${PLAN_ID} to fix.
    ```
+   Then send that line as a `blocked` notification (see
+   [Stuck-state notifications](#stuck-state-notifications)):
+   `bash "$SKILL_DIR/scripts/notify.sh" blocked "$MSTACK_NOTIFY_MESSAGE"`.
 4. Return the Step 8 signal (schedule next iteration); `/goal` drives the
    next iteration. This invocation does exactly one plan — do NOT implement
    another plan here.
@@ -709,6 +774,9 @@ and fast (no external model). Exit codes:
      ```
      ${PLAN_ID}: <title> — stale seam — <assumed> not found / differs; run /mstack-plan-doctor ${PLAN_ID}
      ```
+     Then send that line as a `blocked` notification (see
+     [Stuck-state notifications](#stuck-state-notifications)):
+     `bash "$SKILL_DIR/scripts/notify.sh" blocked "$MSTACK_NOTIFY_MESSAGE"`.
   4. Return the Step 8 signal (schedule next iteration); `/goal` drives the
      next iteration. This invocation does exactly one plan — do NOT implement
      another plan here.
@@ -796,8 +864,11 @@ file was hand-edited after approval.
   block above: set `status: blocked`, add `needs-review: eng`, commit only
   the plan file with `git commit -m "chore(plan ${PLAN_ID}): blocked, approval uncommitted"`,
   print `${PLAN_ID}: <title> — blocked (approved but uncommitted, could not
-  auto-heal); run /mstack-plan-doctor ${PLAN_ID}`, and return the Step 8
-  signal (schedule next iteration) rather than implementing this plan.
+  auto-heal); run /mstack-plan-doctor ${PLAN_ID}`, send that line as a
+  `blocked` notification
+  (`bash "$SKILL_DIR/scripts/notify.sh" blocked "$MSTACK_NOTIFY_MESSAGE"`, see
+  [Stuck-state notifications](#stuck-state-notifications)), and return the
+  Step 8 signal (schedule next iteration) rather than implementing this plan.
 
 ## Step 3d: Delegate to implementation agent
 
@@ -1018,6 +1089,10 @@ paths and do **not** auto-`git add` them (that would be the forbidden
       mstack-code-review for a `code` gate) to record a passing verdict —
       never self-clear the gate or hand-write a passing record.
       ```
+      Then send that block, joined onto one line, as a `blocked`
+      notification (see
+      [Stuck-state notifications](#stuck-state-notifications)):
+      `bash "$SKILL_DIR/scripts/notify.sh" blocked "$MSTACK_NOTIFY_MESSAGE"`.
    5. Return the Step 8 signal (schedule next iteration); `/goal` drives the
       next iteration. This invocation does exactly one plan — do NOT
       implement another plan here.
@@ -1240,7 +1315,20 @@ in both MODIFIED and PRE_DIRTY: leave alone, note in failure-commit message.
 2. Commit: `git add "$NEXT"` then
    `git commit -m "chore(plan ${PLAN_ID}): failed (<short reason>)"`
 3. Print `[mstack] └─ FAILED: <one-line reason>` if subagent did not.
-4. **Do not push.**
+4. Send a `failed` notification (see
+   [Stuck-state notifications](#stuck-state-notifications)) naming the plan,
+   the failure reason and the recovery step from
+   [Recovery from a failed iteration's commit](#recovery-from-a-failed-iterations-commit):
+   ```bash
+   IFS= read -r -d '' MSTACK_NOTIFY_MESSAGE <<'MSTACK_VALUE' || true
+   <id>: <title> — failed (<failed-reason>). To retry, set status: pending in <plan path> and re-run.
+   MSTACK_VALUE
+   MSTACK_NOTIFY_MESSAGE="${MSTACK_NOTIFY_MESSAGE%$'\n'}"
+   bash "$SKILL_DIR/scripts/notify.sh" failed "$MSTACK_NOTIFY_MESSAGE"
+   ```
+   Write the real id, title, reason and path in the heredoc; it expands
+   nothing.
+5. **Do not push.**
 
 After the Step 7b failure commit succeeds, emit `failed` through the shared boundary helper; preserve the actual failure reason in metadata notes. Reporting failure never skips the checkpoint.
 
@@ -1296,7 +1384,13 @@ if [ -n "$SCOPE_IDS" ]; then
   ANOMALY_REASON="$(bash "$SKILL_DIR/scripts/manifest.sh" check 2>/dev/null)" || true
   if [ -n "$ANOMALY_REASON" ]; then
     # handoff.sh write-anomaly emits the existing ANOMALY signal and preserves the manifest.
-    bash "$SKILL_DIR/scripts/handoff.sh" write-anomaly "$ANOMALY_REASON"
+    ANOMALY_OUT="$(bash "$SKILL_DIR/scripts/handoff.sh" write-anomaly "$ANOMALY_REASON")"
+    printf '%s\n' "$ANOMALY_OUT"
+    # Stuck-state notification: "NNN: Title", then the ANOMALY line and its
+    # To resume: line.
+    MSTACK_NOTIFY_MESSAGE="$( (source "$SKILL_DIR/scripts/lib.sh"; plan_label "$PLAN_ID") 2>/dev/null || printf '%s' "$PLAN_ID") —$(printf '%s\n' "$ANOMALY_OUT" \
+      | awk '/^\[mstack\] (ANOMALY|To resume):/ { sub(/^\[mstack\] /, ""); printf " %s", $0 }')"
+    bash "$SKILL_DIR/scripts/notify.sh" anomaly "$MSTACK_NOTIFY_MESSAGE"
     # Manifest is NOT deleted on anomaly (preserved for debugging)
     exit 1
   fi
@@ -1404,14 +1498,20 @@ Post-loop polish: reuse consolidation, clarity fixes, convention alignment.
 "
 ```
 
-**Completion notification:** If a notification MCP tool is configured in
-the allowed-tools above, send:
+**Completion notification:** Send a `clear` notification (see
+[Stuck-state notifications](#stuck-state-notifications)), writing the real
+count for `N`:
 
-```
-"mstack-run: backlog clear. N plans done this session. Run /mstack-changelog to see what shipped."
+```bash
+IFS= read -r -d '' MSTACK_NOTIFY_MESSAGE <<'MSTACK_VALUE' || true
+mstack-run: backlog clear. N plans done this session. Run /mstack-changelog to see what shipped.
+MSTACK_VALUE
+MSTACK_NOTIFY_MESSAGE="${MSTACK_NOTIFY_MESSAGE%$'\n'}"
+bash "$SKILL_DIR/scripts/notify.sh" clear "$MSTACK_NOTIFY_MESSAGE"
 ```
 
-If no notification tool is configured or it errors, silently skip.
+An unconfigured or failing notification is skipped without changing the
+Step 8 signal.
 
 #### After the backlog clears, small follow-ups are not new plans
 

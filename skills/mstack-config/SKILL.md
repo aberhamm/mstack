@@ -60,6 +60,9 @@ The script validates values automatically:
 - `review.question_batch_size` must be: 1, 2, or 3
 - `health.weights.*` must be numbers
 - `commit.conventional` and `commit.trailer` must be true/false
+- `notify.on` must be `none` or a comma-separated list of `failed`,
+  `blocked`, `anomaly`, `bail`, `clear`
+- `notify.tool` is free-form; values containing quotes are stored verbatim
 
 ## Modes
 
@@ -93,6 +96,7 @@ health.weights:
 review.provider:  auto
 review.question_batch_size: 3
 commit:           conventional=true, trailer=true
+notify:           tool=(none), on=failed,blocked,anomaly,bail,clear
 ignored_paths:    (none)
 ```
 
@@ -105,6 +109,8 @@ validation and reports errors. Examples:
 /mstack-config set review.provider codex
 /mstack-config set review.question_batch_size 2
 /mstack-config set health.weights.test 40
+/mstack-config set notify.tool 'osascript -e "display notification"'
+/mstack-config set notify.on failed,blocked
 ```
 
 ### `reset`: restore defaults
@@ -186,6 +192,10 @@ When no config exists, mstack uses these defaults:
     "conventional": true,
     "trailer": true
   },
+  "notify": {
+    "tool": "",
+    "on": "failed,blocked,anomaly,bail,clear"
+  },
   "ignored_paths": []
 }
 ```
@@ -232,6 +242,43 @@ confirmations, remain separate regardless of this setting.
 ### `commit.conventional`: use `type(scope): subject` format
 
 ### `commit.trailer`: add a `Refs: <plans-dir>/<file>` trailer
+
+### `notify.tool`: where stuck-state notifications go
+
+Unset (the default) means `mstack-run` sends no notifications. Two forms:
+
+- **A shell command**, for example `osascript -e "display notification"` or
+  `notify-send mstack`. `mstack-run` runs it through `notify.sh` with the
+  line `[mstack] <event>: <message>` appended as **one final argument**:
+  `notify-send mstack` runs as `notify-send mstack '<line>'`. The message is
+  never shell text: quotes, `$` and backticks in a plan title
+  arrive literally. The command runs with stdin closed, its output on
+  stderr, and a 30-second limit where `timeout` exists (stock macOS has none,
+  so it is unbounded there). A failure prints one diagnostic and the loop
+  continues; there is no retry.
+- **An MCP tool name** starting with `mcp__`, for example
+  `mcp__slack__send_message`. `notify.sh` runs nothing and tells the agent to
+  call that tool with the line. For an unattended run the tool must be
+  allowed in the harness's own permission settings; the skill's
+  `allowed-tools` does not grant MCP tools. If the harness does not expose
+  the tool, the agent prints one diagnostic and continues.
+
+`set` refuses an empty value, so to clear `notify.tool` edit
+`.mstack/config.json` or `reset`; to silence notifications use
+`set notify.on none`.
+
+### `notify.on`: which stuck states notify
+
+A comma-separated list of events, default
+`failed,blocked,anomaly,bail,clear`, or `none` for no notifications:
+
+- `failed`: a plan failed and was committed as `status: failed`.
+- `blocked`: a plan was parked for a human (incomplete spec, stale seam,
+  uncommitted approval, open review gate), or the picker found every
+  remaining plan blocked.
+- `anomaly`: a scoped run stopped on an execution-manifest anomaly.
+- `bail`: the loop stopped at startup or on a picker error.
+- `clear`: the backlog is clear.
 
 ### `ignored_paths`: paths the worker should never edit
 

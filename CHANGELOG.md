@@ -7,6 +7,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 ## [Unreleased]
 
 ### Added
+- **Stuck-state notifications.** Set `notify.tool` once (a shell command, or
+  an `mcp__` tool the harness allows) and `mstack-run` sends a one-line
+  message, naming the plan, the reason and the command that fixes it, when
+  it bails at startup, the picker stops on an error, a plan is blocked or
+  fails, a scoped run hits an anomaly, or the backlog clears. `notify.on`
+  picks the events (or `none`). An unconfigured repo behaves as before, and a
+  failing notification command never stops the loop. `config.sh set` now
+  stores values containing double quotes.
 - **Test reachability checks support Go and Vitest.** Plan-doctor can use
   their list modes to check selected test files without running the suites.
   Ambiguous file mappings report `UNKNOWN`.

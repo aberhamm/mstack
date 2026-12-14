@@ -1,7 +1,7 @@
 ---
 id: 073
 title: Notification config and stuck-state escalation
-status: in-progress
+status: done
 blocked-by: []
 priority: 31
 goal: audit-remediation-roadmap
@@ -392,3 +392,24 @@ Approval readiness: PASS.
   to a script without shell expansion.
 - `plan_label` in `lib.sh` for `NNN: Title`.
 - `rule-toggle-smoke.sh` case 9 exercises `config.sh set` on rule keys.
+
+## Implementation Notes
+
+`config.sh` gains a default `notify` section (`tool: ""`,
+`on: failed,blocked,anomaly,bail,clear`), validates `notify.on` before
+writing, and stores strings with `jq --arg`; before the fix,
+`set notify.tool 'osascript -e "display notification"'` failed with a jq
+syntax error and `get notify.on` returned rc 2. The new `notify.sh` is a
+no-op when unconfigured or filtered, prints `NOTIFY_MCP:<tool>` for MCP
+tools, and otherwise runs `sh -c "$tool \"\$1\""` with the message as one
+argument, stdin closed and a 30 s limit, always exiting 0 except on an
+unknown event. It probes `timeout --version` rather than `command -v
+timeout`, because a Windows-launched `Git/usr/bin/bash.exe` resolves
+`System32\timeout.exe`. mstack-run SKILL.md calls it at every Design-table
+site; the linked-checkout bail notifies from the primary checkout (the
+worktree's gitignored `.mstack/` has no `notify.tool`), and the Step 7c2
+anomaly message takes its label from `plan_label`. `disable=SC1091`
+directives were added to the `source lib.sh` lines so the plan's standalone
+shellcheck check passes. Health gate PASS 7.0 (Git Bash); 8/8 verification
+checks passed. The independent reviewer found two medium SKILL.md issues
+(the bail and 7c2 messages above), fixed and probed before commit.

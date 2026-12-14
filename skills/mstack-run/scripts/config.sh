@@ -3,7 +3,7 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# shellcheck source=skills/mstack-run/scripts/lib.sh
+# shellcheck source=skills/mstack-run/scripts/lib.sh disable=SC1091  # resolved at runtime; lib.sh ships alongside
 source "$SCRIPT_DIR/lib.sh"
 
 CONFIG_FILE="$(repo_root)/.mstack/config.json"
@@ -28,6 +28,10 @@ DEFAULT_CONFIG='{
   "commit": {
     "conventional": true,
     "trailer": true
+  },
+  "notify": {
+    "tool": "",
+    "on": "failed,blocked,anomaly,bail,clear"
   },
   "ignored_paths": []
 }'
@@ -152,6 +156,20 @@ cmd_set() {
       esac ;;
     rules.*)
       die "unknown rule key: $path (known: rules.citation_or_finding, rules.tui_fixture, rules.premise_brief, rules.amendment_repass)" ;;
+    # Stuck-state notification filter (plan 073): `none`, or a comma list of
+    # events with no empty items. notify.tool is free-form.
+    notify.on)
+      if [ "$value" != none ]; then
+        local rest="$value," item
+        while [ -n "$rest" ]; do
+          item="${rest%%,*}"
+          rest="${rest#*,}"
+          case "$item" in
+            failed|blocked|anomaly|bail|clear) ;;
+            *) die "notify.on must be none or a comma-separated list of: failed, blocked, anomaly, bail, clear" ;;
+          esac
+        done
+      fi ;;
   esac
 
   [ -f "$CONFIG_FILE" ] || cmd_init > /dev/null
@@ -162,7 +180,7 @@ cmd_set() {
     # Detect value type
     case "$value" in
       true|false) jq "$jq_path = $value" "$CONFIG_FILE" > "${CONFIG_FILE}.tmp" ;;
-      ''|*[!0-9]*) jq "$jq_path = \"$value\"" "$CONFIG_FILE" > "${CONFIG_FILE}.tmp" ;;
+      ''|*[!0-9]*) jq --arg v "$value" "$jq_path = \$v" "$CONFIG_FILE" > "${CONFIG_FILE}.tmp" ;;
       *) jq "$jq_path = $value" "$CONFIG_FILE" > "${CONFIG_FILE}.tmp" ;;
     esac
     mv "${CONFIG_FILE}.tmp" "$CONFIG_FILE"
