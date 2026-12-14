@@ -144,15 +144,16 @@ files=()
 while IFS= read -r f; do
   files+=("$f")
 done < <({ find "$PLANS_DIR" -maxdepth 1 -type f -name '*.md' ! -name 'README.md'; [ ! -d "$PLANS_DIR/archive" ] || find "$PLANS_DIR/archive" -maxdepth 1 -type f -name '*.md' ! -name 'README.md'; } | sort)
-recs="$(plan_records 'id status goal priority blocked-by needs-review' "${files[@]+"${files[@]}"}")" || exit "$?"
+recs="$(plan_records 'id status goal priority blocked-by needs-review attempts' "${files[@]+"${files[@]}"}")" || exit "$?"
 
-paths=() ids=() statuses=() goals=() priorities=() blocked_by=() reviews=() normalized=() deps_by_row=()
+paths=() ids=() statuses=() goals=() priorities=() blocked_by=() reviews=() attempt_counts=() normalized=() deps_by_row=()
 DONE_IDS=" "
 n=0
-while IFS=$'\037' read -r f id status goal priority blocked review; do
+while IFS=$'\037' read -r f id status goal priority blocked review attempts; do
   [ -n "$id" ] || continue
   paths+=("$f"); ids+=("$id"); statuses+=("$status"); goals+=("$goal")
   priorities+=("$priority"); blocked_by+=("$blocked"); reviews+=("$review")
+  attempt_counts+=("$attempts")
   id_num="$id"
   while [ "${id_num#0}" != "$id_num" ]; do id_num="${id_num#0}"; done
   id_num="${id_num:-0}"
@@ -245,11 +246,19 @@ for ((i = 0; i < n; i++)); do
   fi
 done
 
+# Attempts cap (plan 074): Step 7b writes `failed` at the cap, so a pending
+# plan at or over it was hand-edited; skip it silently, like needs-review.
+# Read lazily, once, so a backlog with no `attempts` never pays for config.sh.
+RETRY_CAP=""
 best_id="" best_pri="" best_path=""
 for ((i = 0; i < n; i++)); do
   [ "${statuses[i]}" = pending ] || continue
   needs_review="${reviews[i]}"
   [ -z "$needs_review" ] || [ "$needs_review" = none ] || continue
+  if [[ "${attempt_counts[i]}" =~ ^[0-9]+$ ]]; then
+    [ -n "$RETRY_CAP" ] || RETRY_CAP="$(retry_cap)"
+    [ "$((10#${attempt_counts[i]}))" -lt "$RETRY_CAP" ] || continue
+  fi
   id="${ids[i]}"; f="${paths[i]}"
   in_scope "${normalized[i]}" || continue
   [ -z "$GOAL_FILTER" ] || [ "${goals[i]}" = "$GOAL_FILTER" ] || continue

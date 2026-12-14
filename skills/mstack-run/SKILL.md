@@ -470,8 +470,9 @@ notification through `notify.sh` so an unattended run does not stop silently.
 The script reads `notify.tool` and `notify.on` (see `mstack-config`) and
 decides; an unconfigured repo, or an event filtered out by `notify.on`, prints
 nothing and costs nothing. Events: `bail` (Step 1 bails, Step 2 picker
-errors), `blocked` (a parked plan or an all-blocked picker), `failed` (Step
-7b), `anomaly` (Step 7c2), `clear` (Step 8).
+errors), `blocked` (a parked plan, including the Step 7b environment branch,
+or an all-blocked picker), `failed` (terminal `failed` in Step 7b),
+`anomaly` (Step 7c2), `clear` (Step 8).
 
 The message is the line the site already prints: it carries the plan as
 `NNN: Title` when the site has one, the reason, and the remediation command.
@@ -945,8 +946,9 @@ Update the skipped plan's status to `status: blocked` and add
 plan file and continue to Step 8.
 
 If the implementation agent errors or returns no result block, treat as a failure:
-revert any uncommitted changes not in PRE_DIRTY, set the plan to
-`status: failed` with `failed-reason: agent-error`, and continue.
+revert any uncommitted changes not in PRE_DIRTY, then go to Step 7b with
+`failed-reason: agent-error` (retryable: Step 7b re-queues the plan until
+`retry_cap` attempts have failed).
 
 ---
 
@@ -1033,13 +1035,24 @@ paths and do **not** auto-`git add` them (that would be the forbidden
    around a crashed gate is the exact failure this check exists to catch.
 
    On nonzero exit: **abort completion.** Do not write `status: done`, do not
-   archive, do not tag. Treat it as a Step 7b failure — the plan's changes were
-   not validated by a health gate that actually ran, so they are not safe to
-   land: revert any uncommitted changes not in `PRE_DIRTY`, set
-   `status: failed` with `failed-reason: health-gate-unavailable`, commit only
-   the plan file, print
-   `${PLAN_ID}: <title> — FAILED (health result not verifiable: <reason>)`, and
-   continue to Step 8.
+   archive, do not tag. The plan's changes were not validated by a health gate
+   that actually ran, so they are not safe to land, but they are not thrown
+   away either. The worker claimed `pass` and did not revert, so save the work
+   first, then revert, from the repository root:
+
+   ```bash
+   source "$SKILL_DIR/scripts/lib.sh"
+   save_plan_patch ".mstack/evidence/plan-${PLAN_ID}/env-blocked.patch" <MODIFIED + DELETED + CREATED minus PRE_DIRTY>
+   ```
+
+   Then revert any uncommitted changes not in `PRE_DIRTY` (the Step 7b recipe),
+   print `${PLAN_ID}: <title> — health result not verifiable: <reason>`, and go
+   to Step 7b with
+   `failed-reason: health-gate-unavailable (<result-gate diagnostic>)`. Its
+   environment branch parks the plan as `blocked` with the patch path. A worker
+   that invented a verdict is not an environment fault, but parking it with
+   the work saved is the safe outcome: a person looks at it and nothing is
+   lost.
 
    **Why this is the spine, and why it is not prose.** The original defect was
    an LLM improvising `HEALTH_VERDICT: SKIP` around a crashed gate it had no
@@ -1310,27 +1323,102 @@ PRE_DIRTY, revert them: `git checkout HEAD -- <file>` for MODIFIED,
 removed or renamed away — `rm -f` cannot), `rm -f <file>` for CREATED. Files
 in both MODIFIED and PRE_DIRTY: leave alone, note in failure-commit message.
 
+Then classify the failure reason (plan 074). The reason is the worker's
+`FAILED_REASON`, or the one the orchestrator set (`agent-error`,
+`health-gate-unavailable (<diagnostic>)`). Read the cap only for a retryable
+reason:
+
+```bash
+source "$SKILL_DIR/scripts/lib.sh"
+IFS= read -r -d '' FAILED_REASON <<'MSTACK_VALUE' || true
+<the failure reason, verbatim>
+MSTACK_VALUE
+FAILED_REASON="${FAILED_REASON%$'\n'}"
+FAILURE_CLASS="$(failure_class "$FAILED_REASON")"
+[ "$FAILURE_CLASS" != retryable ] || RETRY_CAP="$(retry_cap)"
+printf 'FAILURE_CLASS=%s RETRY_CAP=%s\n' "$FAILURE_CLASS" "${RETRY_CAP:-n/a}"
+```
+
+`failure_class` matches the first word of the reason and fails closed: an
+unknown or empty reason is `permanent`. The taxonomy table is in `AGENTS.md`
+("Failures Are Classified Before They Are Recorded"). Branch on the printed
+`FAILURE_CLASS`:
+
+**`permanent`** (investigation exhausted, `context-exhausted`,
+`missing-verification-checks`, `verification: <check>`, anything unknown):
+
 1. Update `$NEXT` frontmatter: `status: failed`, add
-   `failed-reason:` and `failed-at: <YYYY-MM-DD>`.
+   `failed-reason:` and `failed-at: <YYYY-MM-DD>`. Leave `attempts` untouched.
 2. Commit: `git add "$NEXT"` then
    `git commit -m "chore(plan ${PLAN_ID}): failed (<short reason>)"`
 3. Print `[mstack] └─ FAILED: <one-line reason>` if subagent did not.
-4. Send a `failed` notification (see
-   [Stuck-state notifications](#stuck-state-notifications)) naming the plan,
-   the failure reason and the recovery step from
-   [Recovery from a failed iteration's commit](#recovery-from-a-failed-iterations-commit):
+4. Send the `failed` notification (below).
+
+**`retryable`** (`agent-error`): read `attempts` from `$NEXT` (missing or
+non-numeric reads as 0) and set `n = attempts + 1`.
+
+- `n < RETRY_CAP`: update `$NEXT` frontmatter: `status: pending`,
+  `attempts: <n>`, `failed-reason:` and `failed-at: <YYYY-MM-DD>` (kept as
+  the last attempt's history). Commit `git add "$NEXT"` then
+  `git commit -m "chore(plan ${PLAN_ID}): retry <n>/<cap> (<reason>)"` and
+  print `[mstack] └─ re-queued: attempt <n> of <cap>`. No notification: the
+  picker takes the plan again in a later iteration. Skip Step 7c2 for this
+  iteration (no manifest update or check): the plan is not finished, and
+  `retry_cap` bounds the extra iterations. Recording it would leave
+  `terminal_ids` unchanged (`no_progress`) and put the plan in
+  `picked_history` twice (`repeat_pick`).
+- `n >= RETRY_CAP`: update `$NEXT` frontmatter: terminal `status: failed`,
+  `attempts: <n>`, `failed-reason:` and `failed-at: <YYYY-MM-DD>`. Commit
+  `git add "$NEXT"` then
+  `git commit -m "chore(plan ${PLAN_ID}): failed (<reason>, attempt <n>/<cap>)"`,
+  print `[mstack] └─ FAILED: <reason> (attempt <n> of <cap>)` and send the
+  `failed` notification (below).
+
+**`environment`** (`health-gate-unavailable`): the plan is not at fault, so
+park it instead of failing it. `<cause>` is the text after
+`health-gate-unavailable` in the reason (the missing tool, or the result-gate
+diagnostic), or `unknown` when the worker gave none. The worker's CRASHED GATE
+branch, or Step 7a item 0, saved the work before the rollback; the saved path
+is `.mstack/evidence/plan-${PLAN_ID}/env-blocked.patch` when that file is
+non-empty, else `none`.
+
+1. Update `$NEXT` frontmatter: `status: blocked`, add
+   `blocked-reason: "health gate unavailable: <cause>; saved work: .mstack/evidence/plan-<id>/env-blocked.patch"`
+   (`saved work: none` when nothing was saved). Leave `attempts` untouched.
+2. Commit: `git add "$NEXT"` then
+   `git commit -m "chore(plan ${PLAN_ID}): blocked (health-gate-unavailable)"`
+3. Print `[mstack] └─ BLOCKED: health gate unavailable (<cause>); work saved to <patch path or none>`.
+4. Send a `blocked` notification with the `blocked-reason` (see
+   [Stuck-state notifications](#stuck-state-notifications)):
    ```bash
    IFS= read -r -d '' MSTACK_NOTIFY_MESSAGE <<'MSTACK_VALUE' || true
-   <id>: <title> — failed (<failed-reason>). To retry, set status: pending in <plan path> and re-run.
+   <id>: <title> — blocked (<blocked-reason>). Fix the tool, optionally git apply the saved patch, then set status: pending in <plan path>.
    MSTACK_VALUE
    MSTACK_NOTIFY_MESSAGE="${MSTACK_NOTIFY_MESSAGE%$'\n'}"
-   bash "$SKILL_DIR/scripts/notify.sh" failed "$MSTACK_NOTIFY_MESSAGE"
+   bash "$SKILL_DIR/scripts/notify.sh" blocked "$MSTACK_NOTIFY_MESSAGE"
    ```
-   Write the real id, title, reason and path in the heredoc; it expands
-   nothing.
-5. **Do not push.**
 
-After the Step 7b failure commit succeeds, emit `failed` through the shared boundary helper; preserve the actual failure reason in metadata notes. Reporting failure never skips the checkpoint.
+**The `failed` notification** (terminal `failed` only: the permanent branch
+and the retryable branch at the cap) names the plan, the failure reason and
+the recovery step from
+[Recovery from a failed iteration's commit](#recovery-from-a-failed-iterations-commit):
+
+```bash
+IFS= read -r -d '' MSTACK_NOTIFY_MESSAGE <<'MSTACK_VALUE' || true
+<id>: <title> — failed (<failed-reason>). To retry, set status: pending in <plan path> and re-run.
+MSTACK_VALUE
+MSTACK_NOTIFY_MESSAGE="${MSTACK_NOTIFY_MESSAGE%$'\n'}"
+bash "$SKILL_DIR/scripts/notify.sh" failed "$MSTACK_NOTIFY_MESSAGE"
+```
+
+Write the real id, title, reason and path in the heredocs; they expand
+nothing. **Do not push.**
+
+After the Step 7b commit succeeds, report it through the shared boundary
+helper: `failed` for the terminal-`failed` and retry branches (the retry's
+note says `re-queued, attempt <n>/<cap>`; the next claim reports `claimed`
+again), `blocked` for the environment branch. Preserve the actual failure
+reason in metadata notes. Reporting never skips the checkpoint.
 
 ## Step 7c: Learnings: extract
 
@@ -1366,7 +1454,9 @@ manifest if a scoped run is active:
 
 ```bash
 if [ -n "$SCOPE_IDS" ]; then
-  # Derive terminal IDs by scanning all scoped plan files for done/failed status
+  # Derive terminal IDs by scanning all scoped plan files for done/failed/blocked
+  # status. blocked counts: the picker never re-picks it, so the run moves on
+  # (plan 074's environment branch parks a plan as blocked).
   TERMINAL_IDS=""
   for _sid in ${SCOPE_IDS//,/ }; do
     _sid_clean="$(echo "$_sid" | sed 's/^[[:space:]]*//' | sed 's/[[:space:]]*$//')"
@@ -1374,7 +1464,7 @@ if [ -n "$SCOPE_IDS" ]; then
     _plan_file="$(bash "$SKILL_DIR/scripts/manifest.sh" read 2>/dev/null | jq -r ".plans[\"$_sid_clean\"].file // \"\"")"
     [ -z "$_plan_file" ] && continue
     _plan_status="$(awk '/^---/{fm++;next} fm==1 && /^status:/{sub(/^status:[[:space:]]*/,"");print;exit}' "$_plan_file" 2>/dev/null || true)"
-    if [ "$_plan_status" = "done" ] || [ "$_plan_status" = "failed" ]; then
+    if [ "$_plan_status" = "done" ] || [ "$_plan_status" = "failed" ] || [ "$_plan_status" = "blocked" ]; then
       [ -n "$TERMINAL_IDS" ] && TERMINAL_IDS="$TERMINAL_IDS,$_sid_clean" || TERMINAL_IDS="$_sid_clean"
     fi
   done
@@ -1545,10 +1635,26 @@ Print the bail reason and exit. `/goal` will see the error and stop.
 
 ## Recovery from a failed iteration's commit
 
-If a `chore(plan N): failed (...)` commit lands but the user wants to
-re-attempt, they edit the plan frontmatter back to `status: pending` and
-start a scoped `/goal complete <goal> mstack plans` run when the harness
+Step 7b handles three kinds of failure (the taxonomy in `AGENTS.md`):
+
+- **Retryable** (`agent-error`): the plan re-queues itself as
+  `status: pending` with `attempts: <n>` (commit
+  `chore(plan N): retry <n>/<cap> (...)`) and needs nothing from the user
+  until `retry.max_attempts` (default 3) attempts have failed; then it is
+  terminal `failed` like any other. The picker never takes a `pending` plan
+  whose `attempts` is at or above the cap, so to retry past it, lower
+  `attempts` (or raise `retry.max_attempts`) along with resetting the status.
+- **Environment** (`health-gate-unavailable`): the plan is `status: blocked`
+  (commit `chore(plan N): blocked (health-gate-unavailable)`) and its
+  `blocked-reason` names the cause. Fix the tool or config, run
+  `git apply .mstack/evidence/plan-<id>/env-blocked.patch` if you want the
+  saved work back, and set `status: pending`.
+- **Terminal `failed`**: if a `chore(plan N): failed (...)` commit lands but
+  the user wants to re-attempt, they edit the plan frontmatter back to
+  `status: pending`.
+
+Then start a scoped `/goal complete <goal> mstack plans` run when the harness
 supports native goals. Use a direct `/mstack-run` invocation only when native
 goals are unavailable or a project safety rule requires a watched manual
 iteration. The skill is idempotent on plan state; only the picker's
-`status: pending` filter matters.
+`status: pending` filter (and the attempts cap) matters.

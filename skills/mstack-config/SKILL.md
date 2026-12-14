@@ -63,6 +63,7 @@ The script validates values automatically:
 - `notify.on` must be `none` or a comma-separated list of `failed`,
   `blocked`, `anomaly`, `bail`, `clear`
 - `notify.tool` is free-form; values containing quotes are stored verbatim
+- `retry.max_attempts` must be a positive integer
 
 ## Modes
 
@@ -97,6 +98,7 @@ review.provider:  auto
 review.question_batch_size: 3
 commit:           conventional=true, trailer=true
 notify:           tool=(none), on=failed,blocked,anomaly,bail,clear
+retry:            max_attempts=3
 ignored_paths:    (none)
 ```
 
@@ -196,6 +198,9 @@ When no config exists, mstack uses these defaults:
     "tool": "",
     "on": "failed,blocked,anomaly,bail,clear"
   },
+  "retry": {
+    "max_attempts": 3
+  },
   "ignored_paths": []
 }
 ```
@@ -274,11 +279,24 @@ A comma-separated list of events, default
 
 - `failed`: a plan failed and was committed as `status: failed`.
 - `blocked`: a plan was parked for a human (incomplete spec, stale seam,
-  uncommitted approval, open review gate), or the picker found every
+  uncommitted approval, open review gate, health gate unavailable), or the
+  picker found every
   remaining plan blocked.
 - `anomaly`: a scoped run stopped on an execution-manifest anomaly.
 - `bail`: the loop stopped at startup or on a picker error.
 - `clear`: the backlog is clear.
+
+### `retry.max_attempts`: failed attempts before a retryable failure is terminal
+
+A positive integer, default 3. When a plan fails for a retryable reason
+(`agent-error`: the worker crashed or returned no result block), `mstack-run`
+Step 7b re-queues it as `pending` and counts the failure in its `attempts`
+field; the failure that brings `attempts` to this value is terminal
+`status: failed`. The picker also skips any `pending` plan whose `attempts` is
+at or above it. A missing, non-numeric or 0 value reads as 3 (`retry_cap` in
+`lib.sh`); `set` refuses anything but a positive integer. Permanent failures
+are never retried, and environment failures (`health-gate-unavailable`) park
+the plan as `blocked` without counting an attempt.
 
 ### `ignored_paths`: paths the worker should never edit
 

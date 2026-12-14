@@ -164,6 +164,23 @@ the same invisible-state class this rule abolishes.
 Config absence means UNDECLARED, not empty, and undeclared fails closed. One
 rule, not two.
 
+## Failures Are Classified Before They Are Recorded (plan 074)
+
+`mstack-run` Step 7b asks `failure_class <reason>` (in `lib.sh`) what a failed
+plan's reason means, matching only its first whitespace-delimited token:
+
+| Token | Class | Step 7b outcome |
+|---|---|---|
+| `agent-error` | retryable | `status: pending`, `attempts + 1`; terminal `failed` once `attempts` reaches `retry_cap` (`retry.max_attempts`, default 3) |
+| `health-gate-unavailable` | environment | `status: blocked`, `blocked-reason` names the cause; the work is saved to `.mstack/evidence/plan-<id>/env-blocked.patch` (`save_plan_patch`) before the rollback |
+| `context-exhausted`, `missing-verification-checks`, `verification:`, `investigation-exhausted` | permanent | terminal `status: failed`, as before |
+| anything else, or empty | permanent | terminal `status: failed` |
+
+**It fails closed.** An unknown, misspelled or empty reason is `permanent`, so a
+new reason can never put a broken plan into an endless retry loop; add a token
+to the `case` (and to `failure-class-smoke.sh`) to classify it otherwise. The
+picker also skips a `pending` plan whose `attempts` is at or above `retry_cap`.
+
 ## Health-Gate Waivers Are Committed Before The Claim (plan 099)
 
 A waiver (`waivers:` frontmatter, written by `skills/mstack-run/scripts/waiver.sh waive`) is the only sanctioned exit for a plan whose repo fails the health gate for reasons it did not cause. Never hand-write `status: done`.

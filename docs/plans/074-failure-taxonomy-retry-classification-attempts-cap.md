@@ -1,7 +1,7 @@
 ---
 id: 074
 title: classify failures as retryable vs permanent with a capped attempts counter
-status: in-progress
+status: done
 blocked-by: [057]
 priority: 32
 goal: audit-remediation-roadmap
@@ -354,3 +354,28 @@ reroutes that reason. Plan 054 owns the unscoped no-candidate diagnosis and
 the dead "Skipped plans" prose.
 
 Approval readiness: PASS
+
+## Implementation Notes
+
+`lib.sh` gains `failure_class` (first word of the reason; unknown or empty
+reads as `permanent`), `retry_cap` (`retry.max_attempts`, default 3, which
+`config.sh` now defaults and validates as a positive integer on `set`) and
+`save_plan_patch` (one binary-safe patch of modified, deleted and new files,
+restored with `git apply`). `pick-next.sh` skips a pending plan whose
+`attempts` is at or over the cap, reading the cap once per run and only when
+some plan carries `attempts`. Step 7b prints `FAILURE_CLASS`/`RETRY_CAP` and
+routes three ways: permanent -> `failed`; retryable (`agent-error`) ->
+`pending` with `attempts` until the cap, then `failed`; environment
+(`health-gate-unavailable`) -> `blocked` with a `blocked-reason` naming the
+saved patch. Step 7a item 0 and the worker's CRASHED GATE branch save the
+patch before rolling back. Notifications follow plan 073: none on retry,
+`blocked` on the environment branch, `failed` only when terminal.
+Before the code existed, `failure-class-smoke.sh` failed with
+`failure_class: command not found` and the new pick-next attempts-cap case
+failed. The independent review found that in scoped runs a retry (status
+stays `pending`) or an environment block (`blocked`) left `terminal_ids`
+unchanged, so Step 7c2 raised a false `no_progress` anomaly and halted the
+run. Fixed: Step 7c2 counts `blocked` as terminal, and a retry iteration
+skips Step 7c2. A throwaway-manifest probe showed the blocked and
+cap-failed iterations pass `manifest.sh check`, and the old rule reproduced
+`no_progress`. Health gate PASS 7.0 (Git Bash); 11/11 verification checks.

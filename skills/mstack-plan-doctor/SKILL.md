@@ -760,6 +760,7 @@ Each per-plan agent receives the plan file path and performs deep validation:
 > - `verification`: optional, `health-only` to opt out of executable verification checks (warning if set)
 > - `review`: optional, `thorough` for 3-reviewer pipeline (defaults to standard 1-reviewer)
 > - `failed-reason` + `failed-at`: required if status=failed (warning)
+> - `attempts`: optional non-negative integer, failed attempts written by `mstack-run` Step 7b on a retryable failure; a `pending` plan at or above `retry.max_attempts` (default 3) is never picked (warning if non-numeric)
 >
 > **Section structure** (error if missing):
 > - `## Plain-English Summary` immediately after frontmatter. It must contain

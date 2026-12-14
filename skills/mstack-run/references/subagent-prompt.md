@@ -123,10 +123,18 @@ the plan rather than passing it.
   error in a tool command), or prints VERDICT:NO-TOOLS (zero tools detected and
   the repo never declared it has none) → this is a HARD FAILURE, never a skip.
   You cannot verify the change is safe, so you must not report success.
-  Revert your changes surgically (same three commands as above).
-  Print: [mstack] └─ FAILED: health-gate-unavailable
+  The plan itself is not at fault, so save your work before reverting, from
+  the repo root:
+    source "${SKILL_DIR}/scripts/lib.sh"
+    save_plan_patch ".mstack/evidence/plan-${PLAN_ID}/env-blocked.patch" <MODIFIED + DELETED + CREATED minus PRE_DIRTY>
+  Then revert your changes surgically (same three commands as above).
+  Print: [mstack] └─ FAILED: health-gate-unavailable (<one-line cause>)
   Then emit the full `---MSTACK-RESULT---` block (see FINAL OUTPUT below) with
-  `STATUS: fail` plus `FAILED_REASON: health-gate-unavailable` and stop.
+  `STATUS: fail` plus
+  `FAILED_REASON: health-gate-unavailable (<one-line cause>)` and stop. The
+  cause names what made the gate unavailable (for example
+  `mypy: command not found`, `NO-TOOLS`, `jq-missing`); the orchestrator parks
+  the plan as blocked with it and with the saved patch path.
   Do NOT continue, do NOT report STATUS: pass, and do NOT substitute a verdict
   of your own for the one the gate failed to produce.
 

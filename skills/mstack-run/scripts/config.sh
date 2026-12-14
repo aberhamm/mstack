@@ -33,6 +33,9 @@ DEFAULT_CONFIG='{
     "tool": "",
     "on": "failed,blocked,anomaly,bail,clear"
   },
+  "retry": {
+    "max_attempts": 3
+  },
   "ignored_paths": []
 }'
 
@@ -170,6 +173,14 @@ cmd_set() {
           esac
         done
       fi ;;
+    # Failed-attempt cap for retryable failures (plan 074). retry_cap falls
+    # back to 3 on a bad value; set refuses to write one.
+    retry.max_attempts)
+      case "$value" in
+        ''|*[!0-9]*) die "retry.max_attempts must be a positive integer" ;;
+      esac
+      [ "$((10#$value))" -gt 0 ] || die "retry.max_attempts must be a positive integer"
+      value="$((10#$value))" ;;
   esac
 
   [ -f "$CONFIG_FILE" ] || cmd_init > /dev/null

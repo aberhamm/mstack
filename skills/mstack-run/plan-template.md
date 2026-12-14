@@ -54,6 +54,9 @@ created: 2026-04-30
 # Filled in by mstack-run on failure:
 # failed-reason: <short>
 # failed-at: <YYYY-MM-DD>
+# attempts: <n>           # failed attempts so far, written by Step 7b on a retryable failure (agent-error);
+#                         #   the picker skips a pending plan at or above retry.max_attempts (default 3)
+# blocked-reason: <text>  # set when a plan is parked as blocked (e.g. health gate unavailable + saved patch path)
 ---
 
 ## Plain-English Summary

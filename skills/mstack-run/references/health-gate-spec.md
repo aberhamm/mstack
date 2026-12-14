@@ -57,15 +57,17 @@ Act on the VERDICT line:
 - **REGRESSED** (composite dropped >= 1.0 from previous) → enter investigation
 - **NO-TOOLS** (zero tools detected across ALL categories, and the repo never
   declared it has none — exit code 31) → **hard failure, not a skip.** Absence
-  of configuration means "not yet declared", never "nothing required". Step 7
-  failure path with reason `health-gate-unavailable`.
+  of configuration means "not yet declared", never "nothing required". Reason
+  `health-gate-unavailable (NO-TOOLS)`, routed to the Step 7b environment
+  branch: blocked, work saved.
 - **FAIL with `FAILURES:config-unreadable`, `FAILURES:internal-no-active-weight`
   or `FAILURES:jq-missing`** (exit code 36) → the gate could not score the repo
   for a reason that is mstack's fault or its environment's: the category
   weights were unreadable, a detected category carried no weight into the
   composite, or jq is not on `PATH` (every `health.*` setting is three levels
   deep and unreadable without it, so no tool command runs). `COMPOSITE` is the
-  literal `n/a`. Step 7 failure path with reason `health-gate-unavailable`; fix
+  literal `n/a`. Reason `health-gate-unavailable (<FAILURES token>)`, routed to
+  the Step 7b environment branch: blocked, work saved; fix
   the config, install jq (or fix the bug) rather than re-running. A repo that
   declares `- none:` still gives `NONE-DECLARED` without jq.
 
@@ -137,7 +139,8 @@ fails open in that case.
 If the command exits nonzero with no parseable `VERDICT` line — a missing
 binary, a malformed config, a syntax error in a tool command — the health gate
 is **unavailable**, not passing. There is nothing to interpret and nothing to
-improvise: take the Step 7 failure path with reason `health-gate-unavailable`.
+improvise: report reason `health-gate-unavailable (<cause>)`, which Step 7b
+routes to its environment branch: blocked, work saved.
 
 This branch exists because its absence was the real bug: with no branch for
 "crashed", a worker invented `HEALTH_VERDICT: SKIP` and the orchestrator marked

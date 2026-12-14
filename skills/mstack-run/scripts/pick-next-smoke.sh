@@ -688,4 +688,40 @@ run_pick "$R"
   || fail "a dep satisfied by an ARCHIVED done plan must unblock, got '$OUT' (rc $RC, stderr: $ERR)"
 ok "a done plan in docs/plans/archive/ satisfies a dependency"
 
+# --- 20. attempts cap: a pending plan at retry_cap is never picked (plan 074) -
+# Step 7b writes `failed` at the cap, so a plan only sits `pending` at or over
+# it after a hand edit; the picker is the backstop that stops it looping. With
+# no config the cap is 3.
+R="$(new_repo)"
+plan "$R" 070-capped.md <<'P'
+---
+id: 070
+title: already failed three times
+status: pending
+blocked-by: []
+needs-review: none
+attempts: 3
+---
+P
+plan "$R" 071-retry.md <<'P'
+---
+id: 071
+title: failed twice, one attempt left
+status: pending
+blocked-by: []
+needs-review: none
+attempts: 2
+---
+P
+run_pick "$R"
+[ "$OUT" = "$R/docs/plans/071-retry.md" ] \
+  || fail "the plan below the cap (attempts: 2) must win over the lower-id capped plan, got '$OUT' (rc $RC, stderr: $ERR)"
+ok "a pending plan with attempts at retry_cap is skipped; one below the cap is still picked"
+
+rm "$R/docs/plans/071-retry.md"
+run_pick "$R"
+[ -z "$OUT" ] || fail "with only a capped plan the picker must print no path, got '$OUT'"
+[ "$RC" -ne 0 ] || fail "with only a capped plan the picker must exit nonzero, got $RC"
+ok "with only a capped pending plan the picker prints no path and exits nonzero"
+
 echo "[pick-next-smoke] all $PASSED checks passed"

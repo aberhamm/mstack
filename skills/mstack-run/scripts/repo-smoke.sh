@@ -43,6 +43,7 @@ suites=(
   fixture-lint-smoke brief-content-smoke amendment-repass-smoke
   wrapup-ending-smoke handoff-spawn-smoke install-paths-smoke result-gate-smoke
   waiver-smoke seam-check-smoke prune-smoke status-smoke notify-smoke
+  failure-class-smoke
 )
 
 # Keep suites with shared writes here, after the isolated batch. The current

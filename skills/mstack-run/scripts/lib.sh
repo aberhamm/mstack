@@ -869,6 +869,64 @@ code_verdict_from_findings() {
   echo fail
 }
 
+# --- Failure taxonomy (plan 074) --------------------------------------------
+#
+# mstack-run Step 7b asks failure_class what to do with a failed plan:
+#   retryable    re-queue it (status: pending, attempts + 1) until retry_cap
+#   environment  park it as blocked; the work is saved with save_plan_patch
+#   permanent    terminal status: failed, as before the taxonomy existed
+# FAILS CLOSED: an unknown, misspelled or empty reason is `permanent`, so a new
+# reason can never put a broken plan into an endless retry loop.
+
+# failure_class <reason>: print the class of a failed-reason. Only the first
+# whitespace-delimited token counts, so `health-gate-unavailable (mypy: command
+# not found)` is `environment`.
+failure_class() {
+  local token=""
+  read -r token _ <<< "${1:-}"
+  case "$token" in
+    agent-error) echo retryable ;;
+    health-gate-unavailable) echo environment ;;
+    context-exhausted|missing-verification-checks|verification:|investigation-exhausted) echo permanent ;;
+    *) echo permanent ;;
+  esac
+}
+
+# retry_cap: print retry.max_attempts when it is a positive integer, else 3.
+# Read through config.sh the way rule_enabled reads rules.<key>.
+retry_cap() {
+  local here val
+  here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+  val="$(bash "$here/config.sh" get retry.max_attempts 2>/dev/null || true)"
+  case "$val" in
+    ''|*[!0-9]*) echo 3; return 0 ;;
+  esac
+  if [ "$((10#$val))" -gt 0 ]; then echo "$((10#$val))"; else echo 3; fi
+}
+
+# save_plan_patch <out> <path>...: write one patch of the given repo-relative
+# paths (run from the repository root) so `git apply <out>` restores them after
+# the Step C rollback. Paths tracked at HEAD are diffed against HEAD (covers
+# modified and deleted files); untracked paths go through `--no-index` against
+# /dev/null (covers newly created files). Creates the parent directory. Returns
+# nonzero when git cannot produce a diff; callers then report no saved work.
+save_plan_patch() {
+  local out="$1" path rc
+  shift
+  mkdir -p "$(dirname "$out")" || return 1
+  : > "$out" || return 1
+  for path in "$@"; do
+    if git cat-file -e "HEAD:./$path" 2>/dev/null; then
+      git diff --binary HEAD -- "$path" >> "$out" || return 1
+    elif [ -e "$path" ]; then
+      # `--no-index` exits 1 when the files differ, which is the expected case.
+      rc=0
+      git diff --binary --no-index -- /dev/null "$path" >> "$out" || rc=$?
+      [ "$rc" -le 1 ] || return 1
+    fi
+  done
+}
+
 # --- Porcelain working-tree normalizer (plan 039) -------------------------
 #
 # The single shared shape for "the set of dirty/untracked paths" used by BOTH
