@@ -27,6 +27,12 @@ tools, reads the example as the repo declaring it has none, and returns
 outcome: only lines outside fenced code count as health-stack configuration,
 so documenting the format can never change what the gate does.
 
+**What changes in the code:** one shared reader in `lib.sh` returns the lines
+of a guidance file's real `## Health Stack` section, skipping fenced code. The
+"no tools" check, the per-category command lookup in `health-check.sh`, and
+the "section already present" test in `init.sh` all use it instead of their
+own fence-blind `awk`/`grep`.
+
 ## Requirements
 
 Measured 2026-12-13.
@@ -48,24 +54,24 @@ Three readers share the flaw:
   example (or a `### Health Stack` heading) makes it skip appending the real
   section and report "already has Health Stack section".
 
-Must hold after the change:
+Acceptance criteria:
 
-1. A `## Health Stack` heading counts only outside fenced code. Entries count
-   only when they are outside fenced code and inside a real section.
-2. A fence opens on a line starting with up to 3 spaces then ```` ``` ```` or
-   `~~~`, and closes on the next line that starts with the same marker
-   (CommonMark's rule, simplified: the closing run is the same character and
-   at least as long). An unclosed fence runs to end of file, so nothing after
-   it counts.
-3. CRLF guidance files behave the same as LF.
-4. Real, unfenced sections keep working exactly as today, including
-   `- none:` and per-category commands, and the existing fixtures in
-   `waiver/fixture.sh` and the health smokes keep passing unchanged.
-5. In the mstack checkout with `shellcheck` absent from PATH, `run` returns
-   `VERDICT:NO-TOOLS` (exit 31), not `NONE-DECLARED`.
-6. No new per-line or per-category process launches beyond today's: one awk
-   per guidance file per reader call, as now (Git Bash launch cost, learning
-   `git-bash-process-launch-cost`).
+- [ ] A `## Health Stack` heading counts only outside fenced code. Entries
+  count only when they are outside fenced code and inside a real section.
+- [ ] A fence opens on a line starting with up to 3 spaces then ```` ``` ````
+  or `~~~` (an info string may follow), and closes on a line made only of the
+  same character, at least as long as the opening run (CommonMark's rule). An
+  unclosed fence runs to end of file, so nothing after it counts.
+- [ ] CRLF guidance files behave the same as LF.
+- [ ] Real, unfenced sections keep working exactly as today, including
+  `- none:` and per-category commands, and the existing fixtures in
+  `waiver/fixture.sh` and the health smokes keep passing unchanged.
+- [ ] In the mstack checkout with `shellcheck` absent from PATH, `run`
+  returns `VERDICT:NO-TOOLS` (exit 31), not `NONE-DECLARED`.
+- [ ] `init.sh` appends a real section to a guidance file whose only
+  `## Health Stack` heading is fenced.
+- [ ] No new per-line or per-category process launches beyond today's: one
+  awk per guidance file per reader call, as now (Git Bash launch cost).
 
 ## Design
 
@@ -119,9 +125,20 @@ fence open, as in CommonMark.
   line, so `## Health Stack Notes` no longer opens the section. This is a
   deliberate narrowing; note it in the CHANGELOG.
 
-Not in scope: indented code blocks (4-space) and HTML comments. Neither is
-used for examples in mstack's guidance; list them in the CHANGELOG line as
-still read.
+**Files expected to change:**
+
+- `skills/mstack-run/scripts/lib.sh` (new `health_stack_lines`)
+- `skills/mstack-run/scripts/health-check.sh` (`configured_cmd`,
+  `guidance_declares_none`)
+- `skills/mstack-run/scripts/init.sh` (heading test)
+- `skills/mstack-run/scripts/health-score-smoke.sh` (fence cases)
+- `skills/mstack-run/scripts/install-paths-smoke.sh` (init case)
+- `CHANGELOG.md`
+
+**Out of scope:** indented (4-space) code blocks and HTML comments, which are
+still read; rewording mstack's own `AGENTS.md` example (it is the regression
+fixture for this bug and stays as is); any change to how `.mstack/config.json`
+or `HEALTH_COMMAND_*` are read.
 
 ## Tasks
 
