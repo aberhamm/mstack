@@ -6,11 +6,13 @@ blocked-by: []
 priority:
 goal: health-stack-parsing-ignores-fenced-examples
 allows-migrations: false
-needs-review: eng
+needs-review: none
 review-required: eng
 created: 2026-12-13
-reviewed: false
+reviewed: true
 qa: automated
+reviews:
+  - type=eng verdict=approved date=2026-12-13 by=plan-eng-review
 ---
 
 ## Plain-English Summary
@@ -129,10 +131,14 @@ WSL gawk, original-awk 2023-11-27, busybox 1.36.1 awk and mawk 1.3.4
 
 - `guidance_declares_none` captures `section="$(health_stack_lines "$doc")"`
   and tests `re=$'(^|\n)- *none:'; [[ $section =~ $re ]]`. No second awk.
-- `configured_cmd` reads `health_stack_lines "$doc"` line by line and
-  matches `[[ $line =~ ^-\ *$cat:\ *(.*)$ ]]`, printing `${BASH_REMATCH[1]}`.
+- `configured_cmd` reads `health_stack_lines "$doc"` line by line and, at the
+  first line matching `[[ $line =~ ^-\ *$cat:\ *(.*)$ ]]`, prints
+  `${BASH_REMATCH[1]}` and returns if it is non-empty, otherwise `break`s to
+  the next guidance file (today's first-match-per-file, skip-empty behavior).
   No second awk. (`-   test:   npm test -- --ci` gives `npm test -- --ci`;
-  `- none:` with no value still counts; `text - none: inline` does not.)
+  `- test:` with no value in `AGENTS.md` falls through to `CLAUDE.md`.)
+- In `guidance_declares_none`, `- none:` with no value still counts and
+  `text - none: inline` does not.
 - `init.sh:66` replaces the `grep -q` with
   `[ -n "$(health_stack_lines "$guidance_file" --heading)" ]`. One fence
   parser, no second copy.
@@ -180,7 +186,9 @@ or `HEALTH_COMMAND_*` are read.
      open;
    - ```` ``` ```` indented 4 spaces is not a fence;
    - an empty real section: `health_stack_lines <file> --heading` prints
-     `yes`.
+     `yes`;
+   - `- test:` with no value in `AGENTS.md` and `- test: true` in `CLAUDE.md`:
+     `detect` prints `test:true`.
 2. Add `health_stack_lines` (and the heading check) to `lib.sh`.
 3. Switch `guidance_declares_none`, `configured_cmd` and `init.sh` to it.
 4. Add an `init.sh` case to `install-paths-smoke.sh` (the suite that runs
@@ -204,7 +212,7 @@ Checks:
 - [cmd] `test "$(grep -c 'health_stack_lines' skills/mstack-run/scripts/health-check.sh)" -ge 2`
 - [cmd] `! grep -n 'grep -q "## Health Stack"' skills/mstack-run/scripts/init.sh`
 - [cmd] `test "$(grep -c '/\^## Health Stack/' skills/mstack-run/scripts/health-check.sh)" = 0`
-- [assert] `s="$PWD/skills/mstack-run/scripts/health-check.sh"; d=$(mktemp -d) && git -C "$d" init -q && cp AGENTS.md CLAUDE.md "$d/" && (cd "$d" && bash "$s" run 2>/dev/null) | grep -x 'VERDICT:NO-TOOLS'` (mstack's own guidance in a repo with no `*.sh` files, so nothing is auto-detected and PATH is untouched: the fenced `- none:` example must not count)
+- [cmd] `s="$PWD/skills/mstack-run/scripts/health-check.sh"; d=$(mktemp -d) && git -C "$d" init -q && cp AGENTS.md CLAUDE.md "$d/" && (cd "$d" && bash "$s" run 2>/dev/null) | grep -x 'VERDICT:NO-TOOLS'` (mstack's own guidance in a repo with no `*.sh` files, so nothing is auto-detected and PATH is untouched: the fenced `- none:` example must not count)
 - [manual] From omp's built-in `bash` in the mstack checkout (the shell where
   it fails today), `PLAN_ID=109 bash skills/mstack-run/scripts/health-check.sh run`
   prints `VERDICT:NO-TOOLS` and exits 31; from Git Bash it still prints
@@ -236,4 +244,19 @@ applied in this revision:
 6. Task 4 names the always-detected marker, the `--with-agent-docs` flag and
    the "fenced command not appended" assertion.
 
-Approval waits on a second pass.
+Second pass (Claude Opus 5.5, plan-eng-review): approved with changes. All
+six first-pass fixes confirmed: the reader gave byte-identical output on 22
+fence fixtures under Git Bash gawk 5.0.0, WSL gawk 5.2.1, mawk 1.3.4 and
+original-awk; the patched copy passed `health-score-smoke.sh`,
+`result-gate-smoke.sh`, `waiver-smoke.sh` (WSL mawk) and the `init.sh`
+end-to-end case. Two findings, both applied in this revision:
+
+1. (P2) The revised `configured_cmd` returned at the first match even when
+   empty, so `- test:` with no value in `AGENTS.md` hid `CLAUDE.md`'s
+   command, breaking "real sections keep working exactly as today"
+   (reproduced). It now skips an empty value to the next file; Task 1 gained
+   the fixture.
+2. (P3) The NO-TOOLS check passes on grep's exit status and has a `|` inside
+   its command, so it is a `[cmd]`, not an `[assert]`.
+
+Verdict: approved.
