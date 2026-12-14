@@ -302,3 +302,5 @@ deviations from the Design section.
   because `prune-smoke.sh` case 2 already fails under Git Bash.
 - Health gate PASS, composite 7.0; verification 8/8, one manual check left for
   human review.
+
+**Commit:** 01e3f08 - feat(run): report prune at plan completion and from wrap-up
