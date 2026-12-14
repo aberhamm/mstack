@@ -214,3 +214,26 @@ Checks:
 - [manual] Under WSL, run the Task 1 fence fixtures with `awk` pointing at
   `mawk` (`d=$(mktemp -d); ln -s "$(command -v mawk)" "$d/awk";
   PATH="$d:$PATH" bash skills/mstack-run/scripts/health-score-smoke.sh`).
+
+## Eng Review (2026-12-13)
+
+First pass (Claude Opus 5.5, plan-eng-review): changes required. The
+diagnosis was confirmed by reproducing all three effects. Six findings, all
+applied in this revision:
+
+1. The reader's `^ {0,3}(```+|~~~+)` panics mawk 1.3.4 (Debian/Ubuntu default
+   awk); replaced with an interval-free version tested under five awks, plus
+   an acceptance line and a WSL mawk check.
+2. The `[assert]` hid `shellcheck`'s directory, which also holds `jq` on the
+   Windows laptop, so it failed after the fix; it now copies the guidance
+   into a repo with no `*.sh` files. Task 1's first fixture likewise leaves
+   PATH alone.
+3. Piping the reader into a second awk broke the one-awk criterion; the
+   readers now match lines in bash.
+4. A line starting with inline code opened a fence that never closed; the
+   reader now treats a backtick run with a later backtick as inline code.
+5. Task 1 gained five fixtures the design depends on.
+6. Task 4 names the always-detected marker, the `--with-agent-docs` flag and
+   the "fenced command not appended" assertion.
+
+Approval waits on a second pass.
