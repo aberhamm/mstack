@@ -1,7 +1,7 @@
 ---
 id: 064
 title: Health verdict hardening — a failing tool can no longer yield PASS
-status: pending
+status: in-progress
 blocked-by: []
 priority: 23
 goal: audit-remediation-roadmap
