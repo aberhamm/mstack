@@ -863,11 +863,11 @@ _waiver_touched_basenames() {
   renames="$(_git log -M --diff-filter=R --name-status --format= HEAD -- "$prel" 2>/dev/null)" || return 1
   touched="$(printf '%s\n' "$touched" | sed 's|.*/||' | LC_ALL=C sort -u)"
   # Oldest rename first, so a chain a -> b -> c carries a's waiver to c.
-  while IFS="$(printf '\t')" read -r _ old new; do
+  while IFS=$'\t' read -r _ old new; do
     [ -n "$new" ] || continue
-    if grep -Fxq -- "${old##*/}" <<<"$touched"; then
-      touched="$(printf '%s\n%s\n' "$touched" "${new##*/}")"
-    fi
+    case $'\n'"$touched"$'\n' in
+      *$'\n'"${old##*/}"$'\n'*) touched="$touched"$'\n'"${new##*/}" ;;
+    esac
   done < <(printf '%s\n' "$renames" | sed '1!G;h;$!d')
   printf '%s\n' "$touched"
 }
@@ -878,20 +878,23 @@ _waiver_touched_basenames() {
 # commit — each commit whose status is done while its predecessor's is not.
 # Offenders exit 27; every waived completion is listed.
 cmd_audit() {
-  local pdir f rel status offenders="" infos="" found=0 touched="" hist_ok=1
+  local pdir f rel status id waivers recs label offenders="" infos="" found=0 touched="" hist_ok=1
+  local files=()
   pdir="$(plans_dir 2>/dev/null)" || exit 0
-  touched="$(_waiver_touched_basenames)" || hist_ok=0
   for f in "$pdir"/*.md "$pdir"/archive/*.md; do
-    [ -f "$f" ] || continue
-    status="$(fm_get "$f" status 2>/dev/null || true)"
+    [ -f "$f" ] && files+=("$f")
+  done
+  recs="$(plan_records 'status id waivers' "${files[@]+"${files[@]}"}")" || exit "$?"
+  touched="$(_waiver_touched_basenames)" || hist_ok=0
+  while IFS=$'\037' read -r f status id waivers; do
     [ "$status" = "done" ] || continue
-    if [ -z "$(waiver_payloads "$f")" ] && [ "$hist_ok" -eq 1 ] \
-       && ! grep -Fxq -- "${f##*/}" <<<"$touched"; then
-      continue
+    if [ -z "${waivers//$'\036'/}" ] && [ "$hist_ok" -eq 1 ]; then
+      case $'\n'"$touched"$'\n' in
+        *$'\n'"${f##*/}"$'\n'*) ;;
+        *) continue ;;
+      esac
     fi
     rel="${f#"$ROOT"/}"
-    local id label
-    id="$(fm_get "$f" id 2>/dev/null || true)"
     label="$(plan_label "$id" 2>/dev/null || true)"
     [ -n "$label" ] || label="${f##*/}"
 
@@ -946,7 +949,7 @@ cmd_audit() {
         fi
       done < <(waiver_payloads "$WTMP/audit.t.$j")
     done
-  done
+  done <<< "$recs"
   if [ -n "$infos" ]; then
     echo "completed under waiver:"
     printf '%s' "$infos"

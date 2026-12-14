@@ -110,65 +110,66 @@ _read_target() {
 
 # --- Required-set derivation ----------------------------------------------
 
-# _types_of <comma/space list>: print each type token on its own line, skipping
-# empties and the literal `none`.
+# Set the caller's types array from a comma/space list, ignoring none.
 _types_of() {
   local raw="$1" t
   local IFS=', '
   # shellcheck disable=SC2086
   set -- $raw
+  types=()
   for t in "$@"; do
-    [ -n "$t" ] || continue
-    [ "$t" = "none" ] && continue
-    printf '%s\n' "$t"
+    [ -n "$t" ] && [ "$t" != none ] || continue
+    types+=("$t")
   done
 }
 
-# _raw_required <file>: print explicit review-required tokens only (empty when
-# the field is absent). Used by the downgrade check, which must compare the
-# declared field, not the derived fallback.
+_print_types() {
+  local types=()
+  _types_of "$1"
+  if [ "${#types[@]}" -gt 0 ]; then printf '%s\n' "${types[@]}"; fi
+}
+
+# Explicit review-required only: the downgrade check compares the declared
+# field, not the derived fallback.
 _raw_required() {
   local rr
   rr="$(fm_get "$1" review-required 2>/dev/null || true)"
-  _types_of "$rr"
+  _print_types "$rr"
 }
 
-# cmd_required <abs-plan>: print required review types (fail closed).
+_required_values() {
+  # A nonempty explicit field, including none, wins over the legacy tracker.
+  _types_of "${1:-$2}"
+}
+
 cmd_required() {
-  local file="$1" rr nr
+  local file="$1" rr nr="" types=()
   rr="$(fm_get "$file" review-required 2>/dev/null || true)"
-  if [ -n "$rr" ]; then
-    # Field present: `none` => empty set; otherwise its tags.
-    _types_of "$rr"
-    return 0
-  fi
-  # Field ABSENT: derive from needs-review (fail closed — never empty by default).
-  nr="$(fm_get "$file" needs-review 2>/dev/null || true)"
-  _types_of "$nr"
+  if [ -z "$rr" ]; then nr="$(fm_get "$file" needs-review 2>/dev/null || true)"; fi
+  _required_values "$rr" "$nr"
+  if [ "${#types[@]}" -gt 0 ]; then printf '%s\n' "${types[@]}"; fi
 }
 
-# --- Record reading --------------------------------------------------------
-
-# _type_cleared <abs-plan> <type>: exit 0 iff at least one reviews entry for
-# <type> exists AND every entry for <type> has a passing verdict. Any
-# non-passing (or unknown) verdict for the type fails closed.
-_type_cleared() {
-  local file="$1" type="$2" entries line t v found=0
-  entries="$(review_entries "$file" 2>/dev/null || true)"
-  while IFS= read -r line; do
-    [ -n "$line" ] || continue
-    t="$(kv_get "$line" type || true)"
+# A type clears only when it has at least one entry and all of its entries
+# pass. The list delimiter differs between the file reader and the table.
+_type_cleared_values() {
+  local rest="$1" sep="$2" type="$3" line t v found=0
+  while [ -n "$rest" ]; do
+    line="${rest%%"$sep"*}"
+    if [[ "$rest" == *"$sep"* ]]; then rest="${rest#*"$sep"}"; else rest=""; fi
+    _kv_value t "$line" type || continue
     [ "$t" = "$type" ] || continue
-    v="$(kv_get "$line" verdict || true)"
-    if verdict_passing "$type" "$v"; then
-      found=1
-    else
-      return 1
-    fi
-  done <<EOF
-$entries
-EOF
+    _kv_value v "$line" verdict || return 1
+    verdict_passing "$type" "$v" || return 1
+    found=1
+  done
   [ "$found" -eq 1 ]
+}
+
+_type_cleared() {
+  local entries
+  entries="$(review_entries "$1" 2>/dev/null || true)"
+  _type_cleared_values "$entries" $'\n' "$2"
 }
 
 # _entries_for_type <abs-plan> <type>: print the reviews entries recorded for
@@ -686,7 +687,7 @@ _backfill_one() {
     return 0
   fi
   nr="$(fm_get "$abs" needs-review 2>/dev/null || true)"
-  tokens="$(_types_of "$nr" | tr '\n' ',' | sed 's/,$//')"
+  tokens="$(_print_types "$nr" | tr '\n' ',' | sed 's/,$//')"
   if [ -z "$tokens" ]; then
     info "skip (nothing flagged in needs-review): $abs"
     return 0
@@ -834,29 +835,30 @@ cmd_ensure_hook_installed() {
 # backstop that catches --no-verify / out-of-band completions the write-time
 # hook never saw.
 cmd_audit() {
-  local pdir f status required t offenders="" found=0
+  local pdir f status id rr nr reviews waivers recs t label offenders="" found=0 done_waivers=0
+  local files=() types=()
   pdir="$(plans_dir 2>/dev/null)" || exit 0
   for f in "$pdir"/*.md "$pdir"/archive/*.md; do
-    [ -f "$f" ] || continue
-    status="$(fm_get "$f" status 2>/dev/null || true)"
+    [ -f "$f" ] && files+=("$f")
+  done
+  recs="$(plan_records 'status id review-required needs-review reviews waivers' "${files[@]+"${files[@]}"}")" || exit "$?"
+  while IFS=$'\037' read -r f status id rr nr reviews waivers; do
     [ "$status" = "done" ] || continue
-    required="$(cmd_required "$f")"
-    [ -n "$required" ] || continue
-    while IFS= read -r t; do
-      [ -n "$t" ] || continue
-      if ! _type_cleared "$f" "$t"; then
-        local id label
-        id="$(fm_get "$f" id 2>/dev/null || true)"
-        label="$(plan_label "$id" 2>/dev/null || true)"
-        [ -n "$label" ] || label="${f##*/}"
+    if [ -n "$waivers" ]; then done_waivers=1; fi
+    _required_values "$rr" "$nr"
+    label=""
+    for t in "${types[@]+"${types[@]}"}"; do
+      if ! _type_cleared_values "$reviews" $'\036' "$t"; then
+        if [ -z "$label" ]; then
+          label="$(plan_label "$id" 2>/dev/null || true)"
+          [ -n "$label" ] || label="${f##*/}"
+        fi
         offenders="${offenders}  ${label} — missing passing record for review '$t'
 "
         found=1
       fi
-    done <<EOF
-$required
-EOF
-  done
+    done
+  done <<< "$recs"
   if [ "$found" -ne 0 ]; then
     echo "audit: done/archived plans missing a required review record:"
     printf '%s' "$offenders"
@@ -871,7 +873,7 @@ EOF
   local wrc=0
   if [ -r "$SCRIPT_DIR/waiver.sh" ]; then
     bash "$SCRIPT_DIR/waiver.sh" audit || wrc=$?
-  elif _any_done_waivers "$pdir"; then
+  elif [ "$done_waivers" -eq 1 ] || _waiver_history_exists "$pdir"; then
     echo "audit: done plans carry (or once carried) health waivers but waiver.sh is missing — cannot verify them"
     wrc="$EXIT_GATE_AUDIT_FOUND"
   fi
@@ -902,16 +904,10 @@ _waivers_block_of() {
   ' "$1"
 }
 
-# _any_done_waivers <plans-dir>: some done plan carries a waivers: block now,
-# or the plans dir's history ever added/removed a `category=` line (or cannot
-# be read). Only the waiver.sh-missing fallback uses this; it errs toward yes.
-_any_done_waivers() {
-  local f root hist
-  for f in "$1"/*.md "$1"/archive/*.md; do
-    [ -f "$f" ] || continue
-    [ "$(fm_get "$f" status 2>/dev/null || true)" = "done" ] || continue
-    _has_waivers "$f" && return 0
-  done
+# History may show a waiver no longer in the current plan. Only the
+# waiver.sh-missing fallback uses this; unreadable history errs toward yes.
+_waiver_history_exists() {
+  local root hist
   root="$(repo_root 2>/dev/null)" || return 0
   hist="$(git -C "$root" log -m -G 'category=' --format=%H -- "$1" 2>/dev/null)" || return 0
   [ -n "$hist" ]

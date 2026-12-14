@@ -1,7 +1,7 @@
 ---
 id: 107
 title: make the status dashboard read each plan file once
-status: in-progress
+status: done
 blocked-by: []
 priority:
 goal: make-the-status-dashboard-read-each-plan-file-once
@@ -362,3 +362,20 @@ Approval readiness: PASS (D1 answered by Matthew in this review).
   the dashboard output had no pin, which Task 1 adds first.
 
 ## Implementation Notes
+
+A shared `plan_records` reader in `lib.sh` reads every plan's frontmatter in
+one `awk` run per command; `status.sh dashboard`, `pick-next.sh`,
+`review-gate.sh audit` and `waiver.sh audit` build their tables from it
+instead of launching readers per plan and per field. A reader failure stops
+the caller rather than yielding an empty backlog, and a reserved separator
+byte in a field is now an error naming the file and field. `status-smoke.sh`
+(committed first in `9223bdb` against the old code) pins the dashboard output
+and checks that launches and forks stay constant from 5 to 60 plans; a probe
+showed the gate fails when one extra per-plan subshell is added. Git Bash,
+from the mstack checkout (108 plan files), one run each: dashboard 281.7 s to
+46.7 s, picker 123.7 s to 1.5 s, review audit 69.2 s to 6.3 s. Health gate
+PASS 7.0; 10/10 verification checks passed. The independent reviewer found
+no correctness issue in old-vs-new runs (identical exit codes and output
+except the required separator error) and two minor findings, both fixed: the
+timing note now reports full-backlog figures, and a stale `fm_get` comment
+was corrected.

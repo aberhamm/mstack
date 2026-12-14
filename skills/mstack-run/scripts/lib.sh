@@ -388,7 +388,7 @@ days_since() {
   echo $(( (now_epoch - then_epoch) / 86400 ))
 }
 
-# Extract a frontmatter scalar from a markdown plan file (same as pick-next.sh)
+# Extract a frontmatter scalar from a markdown plan file.
 fm_get() {
   awk -v key="$2" '
     /^---[[:space:]]*$/ { fm++; next }
@@ -423,8 +423,6 @@ archive_dir() {
 }
 
 # Normalize a plan ID: strip leading zeros (008 -> 8, 0 -> 0).
-# Note: pick-next.sh, status.sh, and manifest.sh each carry their own copy of
-# these (pre-existing duplication, out of scope for this change).
 normalize_id() {
   local raw="$1"
   local n="$raw"
@@ -433,6 +431,76 @@ normalize_id() {
   done
   [ -n "$n" ] || n="0"
   echo "$n"
+}
+
+# Shared awk scanner: match fm_get's first fence pair and first scalar
+# occurrence. Emit at file boundaries, including unterminated frontmatter.
+# shellcheck disable=SC2016  # awk source, not shell expressions
+_PLAN_FRONTMATTER_AWK='
+  FNR == 1 {
+    if (NR > 1) emit()
+    path = (FILENAME in original_path ? original_path[FILENAME] : FILENAME)
+    fm = 0
+    block = ""
+    for (key in values) delete values[key]
+  }
+  fm == 2 { next }
+  /^---[[:space:]]*$/ { fm++; next }
+  fm == 1 {
+    if (block != "" && /^[[:space:]]+-[[:space:]]/) {
+      line = $0
+      sub(/^[[:space:]]*-[[:space:]]*/, "", line)
+      sub(/[[:space:]]+$/, "", line)
+      validate(block, line)
+      values[block] = (block in values ? values[block] "\036" : "") line
+      next
+    }
+    block = ""
+    colon = index($0, ":")
+    if (!colon) next
+    key = substr($0, 1, colon - 1)
+    if (!(key in requested)) next
+    if (key == "reviews" || key == "waivers") { block = key; next }
+    if (key in values) next
+    line = substr($0, colon + 1)
+    sub(/^[[:space:]]+/, "", line)
+    sub(/[[:space:]]+$/, "", line)
+    validate(key, line)
+    values[key] = line
+  }
+  END { if (NR && !failed) emit() }
+'
+
+# plan_records "key ..." <file...>: one US-delimited row per non-empty
+# file; review/waiver list entries are separated by RS (not newlines).
+plan_records() {
+  local keys="$1"
+  shift
+  [ "$#" -gt 0 ] || return 0
+  awk -v keys="$keys" '
+    BEGIN {
+      n = split(keys, fields, " ")
+      for (i = 1; i <= n; i++) requested[fields[i]] = 1
+      # Stop awk treating relative inputs such as x=y or - as special operands.
+      for (i = 1; i < ARGC; i++) {
+        if (ARGV[i] ~ /^\// || ARGV[i] ~ /^[A-Za-z]:/) continue
+        original_path["./" ARGV[i]] = ARGV[i]
+        ARGV[i] = "./" ARGV[i]
+      }
+    }
+    function validate(key, value) {
+      if (value !~ /[\036\037]/) return
+      printf "%s: %s contains a reserved record separator\n", path, key > "/dev/stderr"
+      failed = 1
+      exit 1
+    }
+    function emit(   i) {
+      validate("path", path)
+      printf "%s", path
+      for (i = 1; i <= n; i++) printf "\037%s", values[fields[i]]
+      printf "\n"
+    }
+  '"$_PLAN_FRONTMATTER_AWK" "$@" </dev/null
 }
 
 # Internal: emit path, id, lowercase slug and lowercase title per plan.
@@ -446,44 +514,22 @@ _plan_index() {
   done
   [ "${#files[@]}" -gt 0 ] || return 0
 
-  # Match fm_get's first fence pair and first occurrence of each key.
-  # Emit at file boundaries so an unterminated frontmatter block still counts.
   MSTACK_INDEX_REF="${1-}" awk '
     BEGIN {
       OFS = "\037"
+      requested["id"] = requested["title"] = 1
       if (ENVIRON["MSTACK_INDEX_REF"] != "") print "", tolower(ENVIRON["MSTACK_INDEX_REF"])
     }
-    function emit() {
-      if (id == "") return
+    function validate(key, value) {}
+    function emit(   slug) {
+      if (values["id"] == "") return
       slug = path
       sub(/^.*\//, "", slug)
       sub(/\.md$/, "", slug)
       sub(/^[^-]*-/, "", slug)
-      print path, id, tolower(slug), tolower(title)
+      print path, values["id"], tolower(slug), tolower(values["title"])
     }
-    FNR == 1 {
-      if (NR > 1) emit()
-      path = FILENAME
-      id = title = ""
-      fm = seen_id = seen_title = 0
-    }
-    fm == 2 { next }
-    /^---[[:space:]]*$/ { fm++; next }
-    fm == 1 && !seen_id && /^id:/ {
-      sub(/^id:[[:space:]]*/, "")
-      sub(/[[:space:]]+$/, "")
-      id = $0
-      seen_id = 1
-      next
-    }
-    fm == 1 && !seen_title && /^title:/ {
-      sub(/^title:[[:space:]]*/, "")
-      sub(/[[:space:]]+$/, "")
-      title = $0
-      seen_title = 1
-    }
-    END { emit() }
-  ' "${files[@]}" </dev/null 2>/dev/null
+  '"$_PLAN_FRONTMATTER_AWK" "${files[@]}" </dev/null 2>/dev/null
 }
 
 # plan_file_for_id <id>: print the repo-relative path of the plan whose
@@ -748,10 +794,17 @@ review_entries() {
 # kv_get <kv-string> <key>: print the value of key from a space-separated
 # "k1=v1 k2=v2" string. Returns nonzero when the key is absent.
 kv_get() {
-  local kv="$1" key="$2" tok
+  local value
+  _kv_value value "$1" "$2" || return 1
+  printf '%s\n' "$value"
+}
+
+# _kv_value <destination> <kv-string> <key>: same lookup without a subshell.
+_kv_value() {
+  local dest="$1" kv="$2" key="$3" tok
   for tok in $kv; do
     case "$tok" in
-      "$key="*) printf '%s\n' "${tok#*=}"; return 0 ;;
+      "$key="*) printf -v "$dest" '%s' "${tok#*=}"; return 0 ;;
     esac
   done
   return 1

@@ -8,36 +8,18 @@ source "$SCRIPT_DIR/lib.sh"
 
 ROOT="$(repo_root)"
 
-normalize_id() {
-  local n="$1"
-  while [ "${n#0}" != "$n" ]; do
-    n="${n#0}"
-  done
-  [ -n "$n" ] || n="0"
-  echo "$n"
-}
-
-# Format "NNN: Title" for a plan whose id/title/file are already in hand
-# from an fm_get pass over the backlog (matches plan_label's output in
-# lib.sh: zero-padded id, title falling back to a humanized filename slug).
-# Callers that loop over the backlog must call this instead of plan_label()
-# per row — plan_label() re-scans the plans+archive directories on every
-# call, so calling it once per row is O(n^2) over the backlog (see plan 032
-# Design). This helper reuses values already fetched in the single pass
-# instead of re-scanning.
+# Set a label from fields already read, without re-scanning the backlog.
 format_plan_label() {
-  local id="$1" title="$2" file="$3"
+  local dest="$1" id="$2" title="$3" base="${4##*/}" slug padded
   if [ -z "$title" ]; then
-    local base slug
-    base="$(basename "$file" .md)"
+    base="${base%.md}"
     slug="${base#*-}"
-    title="$(echo "$slug" | tr '-' ' ')"
+    title="${slug//-/ }"
   fi
-  [ -n "$title" ] || title="(untitled)"
-  local id_num padded
-  id_num="$(normalize_id "$id")"
-  padded="$(printf '%03d' "$id_num" 2>/dev/null)" || padded="$id_num"
-  echo "${padded}: ${title}"
+  while [ "${id#0}" != "$id" ]; do id="${id#0}"; done
+  id="${id:-0}"
+  printf -v padded '%03d' "$id" 2>/dev/null || padded="$id"
+  printf -v "$dest" '%s: %s' "$padded" "${title:-(untitled)}"
 }
 
 cmd_dashboard() {
@@ -49,59 +31,41 @@ cmd_dashboard() {
   local open_gates=""
   local approved_uncommitted=""
 
+  local recs f status id title gate_nr gate_rr reviews completed label
+  local files=()
   while IFS= read -r f; do
-    local status id title
-    status="$(fm_get "$f" status || true)"
-    id="$(fm_get "$f" id || true)"
-    title="$(fm_get "$f" title || true)"
-    [ -n "$status" ] || continue
+    files+=("$f")
+  done < <({ find "$pdir" -maxdepth 1 -type f -name '*.md'; [ ! -d "$pdir/archive" ] || find "$pdir/archive" -maxdepth 1 -type f -name '*.md'; } | sort)
+  recs="$(plan_records 'status id title needs-review review-required reviews completed' "${files[@]+"${files[@]}"}")" || exit "$?"
 
-    # Open-gate check (plan 036): cheap frontmatter pre-filter first, so we
-    # only spawn review-gate.sh for plans that actually declare a review
-    # requirement — one bounded subprocess per flagged plan, not O(n^2) over
-    # the backlog. Only pending/blocked plans are checked; done plans already
-    # passed the gate at Step 7a, and failed/skipped/in-progress aren't
-    # completion candidates right now.
+  while IFS=$'\037' read -r f status id title gate_nr gate_rr reviews completed; do
     case "$status" in
       pending|blocked)
-        local gate_nr gate_rr gate_flagged=false
-        gate_nr="$(fm_get "$f" needs-review || true)"
-        gate_rr="$(fm_get "$f" review-required || true)"
-        if { [ -n "$gate_nr" ] && [ "$gate_nr" != "none" ]; } \
-          || { [ -n "$gate_rr" ] && [ "$gate_rr" != "none" ]; }; then
-          gate_flagged=true
-        fi
-        if [ "$gate_flagged" = "true" ]; then
-          local gate_msg gate_rc=0 gate_detail
+        # Only check declared open gates; the single-plan gate owns the rules.
+        if { [ -n "$gate_nr" ] && [ "$gate_nr" != none ]; } \
+          || { [ -n "$gate_rr" ] && [ "$gate_rr" != none ]; }; then
+          local gate_msg gate_rc=0
           gate_msg="$(bash "$SCRIPT_DIR/review-gate.sh" assert-completable "$f" 2>&1 1>/dev/null)" || gate_rc=$?
           if [ "$gate_rc" -ne 0 ]; then
-            gate_detail="$(echo "$gate_msg" | tr '\n' ';' | sed 's/;$//; s/;/; /g')"
-            open_gates="${open_gates}  $(format_plan_label "$id" "$title" "$f")  blocked: review required but not recorded (${gate_detail})
+            gate_msg="${gate_msg//$'\n'/;}"
+            gate_msg="${gate_msg%;}"
+            gate_msg="${gate_msg//;/; }"
+            format_plan_label label "$id" "$title" "$f"
+            open_gates="${open_gates}  $label  blocked: review required but not recorded ($gate_msg)
 "
           fi
         fi
         ;;
     esac
 
-    # Approved-but-uncommitted check (plan 037): cheap frontmatter pre-filter
-    # first (does this plan carry any recorded reviews: entry at all?), so we
-    # only spawn review-gate.sh assert-committed for plans that actually have
-    # a verdict recorded — one bounded subprocess per flagged plan, not a
-    # quadratic pass over the backlog. Checked for pending/blocked/in-progress
-    # only: these are the states where an approved-but-dirty plan file is
-    # actionable (about to be picked up or already claimed); done/failed/
-    # skipped plans are past this lifecycle stage.
     case "$status" in
       pending|blocked|in-progress)
-        local ac_entries
-        ac_entries="$(review_entries "$f" 2>/dev/null || true)"
-        if [ -n "$ac_entries" ]; then
-          local ac_rc=0
-          bash "$SCRIPT_DIR/review-gate.sh" assert-committed "$f" >/dev/null 2>&1 || ac_rc=$?
-          if [ "$ac_rc" -ne 0 ]; then
-            approved_uncommitted="${approved_uncommitted}  $(format_plan_label "$id" "$title" "$f")  approved but uncommitted: commit the approval (git add <plan> && git commit)
+        # An all-empty list printed nothing after command substitution before.
+        if [ -n "${reviews//$'\036'/}" ] \
+          && ! bash "$SCRIPT_DIR/review-gate.sh" assert-committed "$f" >/dev/null 2>&1; then
+          format_plan_label label "$id" "$title" "$f"
+          approved_uncommitted="${approved_uncommitted}  $label  approved but uncommitted: commit the approval (git add <plan> && git commit)
 "
-          fi
         fi
         ;;
     esac
@@ -109,20 +73,17 @@ cmd_dashboard() {
     case "$status" in
       done)
         done=$((done + 1))
-        local completed
-        completed="$(fm_get "$f" completed || true)"
-        recent_done="${recent_done}  $(format_plan_label "$id" "$title" "$f")  done   ${completed:-?}
+        format_plan_label label "$id" "$title" "$f"
+        recent_done="${recent_done}  $label  done   ${completed:-?}
 "
         ;;
       failed)      failed=$((failed + 1)) ;;
       in-progress) in_progress=$((in_progress + 1)) ;;
       blocked)     blocked=$((blocked + 1)) ;;
       skipped)     skipped=$((skipped + 1)) ;;
-      pending)
-        pending=$((pending + 1))
-        ;;
+      pending)     pending=$((pending + 1)) ;;
     esac
-  done < <({ find "$pdir" -maxdepth 1 -type f -name '*.md'; [ -d "$pdir/archive" ] && find "$pdir/archive" -maxdepth 1 -type f -name '*.md'; } | sort)
+  done <<< "$recs"
 
   # Next ready plan: ASK THE PICKER, never reimplement it. This block used to
   # walk the backlog in filename order and take the first unblocked pending
@@ -141,10 +102,18 @@ cmd_dashboard() {
   case "$picker_rc" in
     0)
       if [ -n "$picker_out" ]; then
-        local np_id np_title
-        np_id="$(fm_get "$picker_out" id || true)"
-        np_title="$(fm_get "$picker_out" title || true)"
-        next_label="$(format_plan_label "$np_id" "$np_title" "$picker_out")"
+        while IFS=$'\037' read -r f status id title _; do
+          if [ "$f" = "$picker_out" ]; then
+            format_plan_label next_label "$id" "$title" "$f"
+            break
+          fi
+        done <<< "$recs"
+        # An explicit PLANS_DIR can direct the picker outside our backlog.
+        if [ -z "$next_label" ]; then
+          id="$(fm_get "$picker_out" id || true)"
+          title="$(fm_get "$picker_out" title || true)"
+          format_plan_label next_label "$id" "$title" "$picker_out"
+        fi
       fi
       ;;
     # Unscoped pick-next currently returns EXIT_ALL_DONE even when plans are
@@ -431,7 +400,7 @@ cmd_plan() {
   failed_reason="$(fm_get "$plan_file" failed-reason || true)"
 
   local label
-  label="$(format_plan_label "$plan_id" "$title" "$plan_file")"
+  format_plan_label label "$plan_id" "$title" "$plan_file"
   echo "PLAN $label"
   printf '=%.0s' $(seq 1 $((${#label} + 5)))
   printf '\n'

@@ -39,8 +39,8 @@ new_repo "$fixture"
 cd "$fixture"
 mkdir -p docs/plans/waivers
 printf '%s\n' matthew > docs/plans/waivers/APPROVERS
-plan 001-first-done 001 'First done' done 'completed: 2026-01-01'
-plan 002-review-offender 002 'Review offender' done 'review-required: eng' 'completed: 2026-01-02'
+plan 001-first-done 001 'First done' 'done' 'completed: 2026-01-01'
+plan 002-review-offender 002 'Review offender' 'done' 'review-required: eng' 'completed: 2026-01-02'
 plan 003-lower-priority 003 'Lower priority' pending 'priority: 30'
 plan 004-first-pick 004 'First pick' pending 'priority: 2'
 plan 005-waiting 005 Waiting pending 'blocked-by: [010]'
@@ -49,9 +49,9 @@ plan 007-approved 007 Approved pending 'review-required: eng' 'reviews:' '  - ty
 plan 008-failed 008 Failed failed
 plan 009-skipped 009 Skipped skipped
 plan 010-in-progress 010 'In progress' in-progress
-plan archive/011-archived 011 '' done 'completed: 2026-01-06'
-plan archive/012-archived 012 'Archived twelve' done 'completed: 2026-01-04'
-plan archive/013-archived 013 'Archived thirteen' done 'completed: 2026-01-05'
+plan archive/011-archived 011 '' 'done' 'completed: 2026-01-06'
+plan archive/012-archived 012 'Archived twelve' 'done' 'completed: 2026-01-04'
+plan archive/013-archived 013 'Archived thirteen' 'done' 'completed: 2026-01-05'
 plan 014-waived 014 Waived pending
 fixture_commit 01 'Seed backlog'
 waiver='  - category=lint mode=blanket approver=matthew date=2026-01-02 expires=2026-01-12 ref=decision-1 reason=baseline fallback=manual'
@@ -61,7 +61,7 @@ plan 014-waived 014 Waived pending 'waivers:' "$waiver"
 fixture_commit 02 'Approve waiver'
 plan 014-waived 014 Waived in-progress 'waivers:' "$waiver"
 fixture_commit 03 'Claim waived plan'
-plan 014-waived 014 Waived done 'completed: 2026-01-04' 'waivers:' "$waiver"
+plan 014-waived 014 Waived 'done' 'completed: 2026-01-04' 'waivers:' "$waiver"
 fixture_commit 04 'Complete waived plan'
 printf '\nApproved plan has a working tree edit.\n' >> docs/plans/007-approved.md
 
@@ -141,3 +141,151 @@ File: $(pwd)/docs/plans/005-waiting.md
 EXPECTED
 diff -u "$TMP/plan.expected" "$TMP/plan.actual"
 echo '[status-smoke] ok: dashboard and per-plan output'
+
+# Pin first-fence, first-scalar, and repeated-list behavior at the command
+# boundaries, not just at the reader. These files also exercise empty IDs.
+edge="$TMP/parser-fixture"
+new_repo "$edge"
+cd "$edge"
+printf '%s\n' '# No frontmatter' 'id: 099' 'status: done' > docs/plans/099-no-fence.md
+: > docs/plans/098-empty-file.md
+plan 097-empty-id '' 'Empty ID' 'done' 'completed: 2026-01-01'
+printf '%s\r\n' '---' 'id: 000' 'status: done' 'title: Zero' 'completed: 2026-01-01' '---' > docs/plans/000-zero.md
+printf '%s\n' '---' 'id: 001' 'status: done' 'title: Unclosed' 'completed: 2026-01-01' > docs/plans/001-unclosed.md
+plan 002-body 002 Body 'done' 'completed: 2026-01-01'
+printf '%s\n' '---' 'id: 001' 'status: pending' '---' >> docs/plans/002-body.md
+printf '%s\n' 'body' '--- ' 'id: 003' 'status: done' 'title: Mid-body fence' 'completed: 2026-01-01' '---' > docs/plans/003-mid-body.md
+plan 004-picked 004 Picked pending 'blocked-by: [000,001,002,003]'
+plan 005-boundary 005 Boundary 'done' 'completed: 2026-01-01' 'review-required: eng' 'reviews:' \
+  '  - type=eng verdict=approved' '  an indented line ends the list' '  - type=eng verdict=fail' \
+  'reviews:' '  - type=eng verdict=approved' '- unindented dash ends the list' '  - type=eng verdict=fail'
+plan 006-repeat 006 Repeat 'done' 'completed: 2026-01-01' 'review-required: eng' 'reviews:' \
+  '  - type=eng verdict=approved' 'reviews:' '  - type=eng verdict=fail'
+fixture_commit 01 'Parser fixtures'
+[[ "$(bash "$SCRIPT_DIR/pick-next.sh" 004)" == */docs/plans/004-picked.md ]]
+bash "$SCRIPT_DIR/status.sh" dashboard > "$TMP/edge.dashboard"
+grep -Fx '  Done:        7 plans' "$TMP/edge.dashboard"
+grep -Fx '  Next ready:  004: Picked' "$TMP/edge.dashboard"
+rc=0
+bash "$SCRIPT_DIR/review-gate.sh" audit > "$TMP/edge.review" || rc=$?
+[ "$rc" -eq 27 ]
+cat > "$TMP/edge.expected" <<'EXPECTED'
+audit: done/archived plans missing a required review record:
+  006: Repeat — missing passing record for review 'eng'
+EXPECTED
+diff -u "$TMP/edge.expected" "$TMP/edge.review"
+bash "$SCRIPT_DIR/waiver.sh" audit > "$TMP/edge.waiver"
+[ ! -s "$TMP/edge.waiver" ]
+
+# Every table consumer must propagate the input error, not ignore the file.
+printf '%s\n' '---' 'id: 999' $'status: pending\037done' '---' > docs/plans/999-separator.md
+for spec in 'status.sh dashboard' 'pick-next.sh' 'review-gate.sh audit' 'waiver.sh audit'; do
+  read -r script arg <<< "$spec"
+  rc=0
+  bash "$SCRIPT_DIR/$script" ${arg:+"$arg"} > "$TMP/bad.out" 2> "$TMP/bad.err" || rc=$?
+  [ "$rc" -ne 0 ]
+  [ ! -s "$TMP/bad.out" ]
+  grep -F '999-separator.md: status contains a reserved record separator' "$TMP/bad.err"
+done
+# The alternate list separator must fail before it can fabricate an entry.
+printf '%s\n' '---' 'id: 999' 'status: done' 'reviews:' $'  - type=eng\036verdict=approved' '---' > docs/plans/999-separator.md
+rc=0
+bash "$SCRIPT_DIR/review-gate.sh" audit > "$TMP/bad.out" 2> "$TMP/bad.err" || rc=$?
+[ "$rc" -ne 0 ]
+[ ! -s "$TMP/bad.out" ]
+grep -F '999-separator.md: reviews contains a reserved record separator' "$TMP/bad.err"
+echo '[status-smoke] ok: frontmatter compatibility and invalid delimiters'
+
+# Count external launches via PATH, and shell forks via exported xtrace.
+# Do not put fixture setup or counting commands on the instrumented PATH.
+real_bash="$(command -v bash)"
+shim_dir="$TMP/shims"
+mkdir -p "$shim_dir"
+for cmd in awk grep sed git tr head tail sort find basename dirname cat xargs date wc ls stat cut jq mktemp rm cp bash seq uname diff cmp mkdir rmdir readlink realpath; do
+  real="$(type -P "$cmd")" || continue
+  {
+    printf '#!%s\n' "$real_bash"
+    # shellcheck disable=SC2016  # expand the counter path in the shim
+    printf 'printf "%%s\\n" %q >> "$MSTACK_LAUNCHES"\n' "$cmd"
+    printf 'exec %q "$@"\n' "$real"
+  } > "$shim_dir/$cmd"
+  chmod +x "$shim_dir/$cmd"
+done
+cat > "$TMP/trace-env" <<'TRACE'
+PS4='+$BASHPID '
+TRACE
+
+# Keep the two expensive open-review paths fixed across both sizes.
+scale="$TMP/scale-fixture"
+new_repo "$scale"
+cd "$scale"
+plan 001-reviewed 001 Reviewed 'done' 'completed: 2026-01-01' 'review-required: eng' 'reviews:' '  - type=eng verdict=approved'
+plan 002-done 002 Done 'done' 'completed: 2026-01-02'
+plan 003-ready 003 Ready pending 'blocked-by: [001,002]' 'needs-review: none'
+plan 004-open 004 Open blocked 'review-required: eng' 'needs-review: eng'
+plan 005-approved 005 Approved pending 'review-required: eng' 'reviews:' '  - type=eng verdict=approved'
+fixture_commit 01 'Five plans'
+
+measure() (
+  local script="$1" arg="$2" out="$3" phase="$4" rc=0 programs forks
+  export MSTACK_LAUNCHES="$TMP/$phase.launch"
+  : > "$MSTACK_LAUNCHES"
+  if [ "${BASH_VERSINFO[0]}" -ge 4 ]; then
+    exec 9>"$TMP/$phase.trace"
+    ( export SHELLOPTS BASH_XTRACEFD=9 BASH_ENV="$TMP/trace-env"; set -x
+      PATH="$shim_dir:$PATH" "$real_bash" "$SCRIPT_DIR/$script" ${arg:+"$arg"}
+    ) > "$TMP/scale.out" 2> "$TMP/scale.err" || rc=$?
+    exec 9>&-
+    forks="$(awk '/^\++[0-9]+ / { sub(/^\++/, "", $1); seen[$1]=1 } END { for (pid in seen) n++; print n+0 }' "$TMP/$phase.trace")"
+    if [ "$forks" -eq 0 ]; then
+      printf 'status smoke: no traced PIDs for %s (%s)\n' "$script" "$phase" >&2
+      cat "$TMP/scale.err" >&2
+      exit 1
+    fi
+  else
+    PATH="$shim_dir:$PATH" "$real_bash" "$SCRIPT_DIR/$script" ${arg:+"$arg"} > "$TMP/scale.out" 2> "$TMP/scale.err" || rc=$?
+    forks=skipped
+  fi
+  if [ "$rc" -ne 0 ]; then cat "$TMP/scale.out" "$TMP/scale.err" >&2; exit "$rc"; fi
+  programs="$(wc -l < "$MSTACK_LAUNCHES")"
+  if [ "$programs" -eq 0 ]; then
+    printf 'status smoke: no program launches captured for %s (%s)\n' "$script" "$phase" >&2
+    cat "$TMP/scale.err" >&2
+    exit 1
+  fi
+  printf '%s: programs=%s forks=%s\n' "$script ${arg:-unscoped}" "$((programs))" "$forks" >> "$out"
+)
+
+# Scope every added row so the 60-plan scoped run exercises the cycle and
+# selection passes too. The accepted plan and fixed set of open gates stay put.
+measure_all() {
+  local phase="$1" scope="$2" out="$TMP/$1.counts"
+  measure status.sh dashboard "$out" "$phase"
+  measure pick-next.sh '' "$out" "$phase"
+  measure pick-next.sh "$scope" "$out" "$phase"
+  # Label the scoped row consistently even though the scope argument grows.
+  sed 's/^pick-next.sh [0-9,]*:/pick-next.sh scoped:/' "$out" > "$out.normalized"
+  measure review-gate.sh audit "$out.normalized" "$phase"
+  measure waiver.sh audit "$out.normalized" "$phase"
+}
+[ "${BASH_VERSINFO[0]}" -ge 4 ] || echo '[status-smoke] bash < 4: skipping BASHPID fork counts'
+scope=001,002,003,004,005
+measure_all five "$scope"
+renames=()
+for ((i = 6; i <= 60; i++)); do
+  printf -v id '%03d' "$i"
+  scope="$scope,$id"
+  case $((i % 4)) in
+    0) plan "$id-reviewed" "$id" "Reviewed $id" 'done' 'completed: 2026-01-01' 'review-required: eng' 'reviews:' '  - type=eng verdict=approved' ;;
+    1) plan "$id-done" "$id" "Done $id" 'done' 'completed: 2026-01-01' ;;
+    2) plan "$id-pending" "$id" "Pending $id" pending 'needs-review: none' 'blocked-by: [001,002]' ;;
+    3) plan "$id-archived" "$id" "Archived $id" 'done' 'completed: 2026-01-01'; renames+=("docs/plans/$id-archived.md") ;;
+  esac
+done
+fixture_commit 02 'Grow to 60 plans'
+git mv -- "${renames[@]}" docs/plans/archive/
+fixture_commit 03 'Archive completed plans'
+measure_all sixty "$scope"
+diff -u "$TMP/five.counts.normalized" "$TMP/sixty.counts.normalized"
+cat "$TMP/sixty.counts.normalized"
+echo '[status-smoke] ok: program and fork counts do not grow with the backlog'

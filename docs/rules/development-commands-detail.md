@@ -71,6 +71,22 @@ path; the cause within that path was not determined. The measurements do
 not distinguish MSYS fork emulation from endpoint inspection. No confirmed
 antivirus exclusion was available for comparison, and none was created.
 
+Reading plan frontmatter in one pass per command also reduced dashboard,
+picker, and review-audit times. These Git Bash wall times are one run each,
+from the mstack checkout (108 plan files, active and archived), with the
+scripts from `9223bdb` (before) and from plan 107 (after). The secondary
+columns are the same commands against a committed five-plan fixture (four
+done, one ready):
+
+| Command | Before | After | Fixture before | Fixture after |
+| --- | ---: | ---: | ---: | ---: |
+| `status.sh dashboard` | 281.743 s | 46.728 s | 48.036 s | 14.078 s |
+| `pick-next.sh` | 123.721 s | 1.468 s | 12.431 s | 2.871 s |
+| `review-gate.sh audit` | 69.236 s | 6.283 s | 10.904 s | 6.483 s |
+
+`status-smoke.sh` checks that both external command launches and shell forks
+stay constant from 5 to 60 plans, holding the set of open review gates fixed.
+
 The hook timings measured a different path. `time wsl.exe -e true` took
 **0.605 s**. In WSL, with `root` set to the Windows checkout under `/mnt/c`
 and `snap` set to a fresh directory under `/tmp`, the phases were:
