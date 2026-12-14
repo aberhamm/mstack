@@ -379,3 +379,5 @@ run. Fixed: Step 7c2 counts `blocked` as terminal, and a retry iteration
 skips Step 7c2. A throwaway-manifest probe showed the blocked and
 cap-failed iterations pass `manifest.sh check`, and the old rule reproduced
 `no_progress`. Health gate PASS 7.0 (Git Bash); 11/11 verification checks.
+
+**Commit:** b2b7a19 - feat(run): classify failures and cap retries
