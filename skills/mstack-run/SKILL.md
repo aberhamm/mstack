@@ -980,7 +980,7 @@ the end, with commits in between):**
 5. stage `MODIFIED + CREATED + DELETED` and make the work commit →
 **6b. `assert-work-committed` (039)** → 7. print the `└─ Committed:` line →
 8. move the plan, append the work commit reference, and commit the archive →
-9. tag the archive commit.
+9. tag the archive commit → 9c. prune report.
 
 The work-committed check runs after the work commit and before the archive
 move. It verifies the declared work is committed; the archive commit then
@@ -1274,6 +1274,27 @@ paths and do **not** auto-`git add` them (that would be the forbidden
     this report entirely; local completion is still halted by the existing flow.
     Pending/conflicting delivery never prevents manifest/checkpoint bookkeeping.
 
+9c. **Prune report (report only, plan 103).** After the tag and step 9b, print
+    what finished-plan state this repo is holding. This step cannot block or
+    alter completion: it never passes `--apply`, and a failure prints one line
+    and continues. The just-finished plan's own evidence is younger than the
+    retention age, so the footer shows older plans' leftovers.
+
+    ```bash
+    if [ ! -r "$SKILL_DIR/scripts/prune.sh" ]; then
+      echo "[mstack] prune report unavailable: $SKILL_DIR/scripts/prune.sh not found"
+    elif PRUNE_REPORT=$(bash "$SKILL_DIR/scripts/prune.sh" --repo "$REPO_ROOT" 2>&1); then
+      printf '%s\n' "$PRUNE_REPORT" | grep -E '^(total|budget)'
+    else
+      PRUNE_RC=$?
+      echo "[mstack] prune report unavailable: prune.sh exited $PRUNE_RC: $(printf '%s\n' "$PRUNE_REPORT" | tail -n 1)"
+    fi
+    ```
+
+    Only the four `total` lines and the `budget` line are printed. The offer
+    to remove anything is not here: it is the last action of Step 7e, after
+    this run's own worktrees are accounted for.
+
 10. Clean up manifest on goal completion: if all scoped IDs are now
     terminal (done or failed), delete the manifest:
 
@@ -1517,8 +1538,17 @@ Before signaling plan completion (success or failure), account for every
 iteration-owned worktree. Remove one only after its required commits are
 reachable from the intended integration ref (or explicitly discarded), tracked
 and untracked work is resolved, needed ignored evidence/media/config is
-preserved outside it, and no session, process, preview, installed skill, or
-configured dependency uses its path. Inspect ignored files as well as status.
+preserved in `.mstack/evidence/plan-${PLAN_ID}/worktree-<worktree-name>/`, and
+no session, process, preview, installed skill, or configured dependency uses
+its path. Inspect ignored files as well as status.
+
+That location is part of the plan's evidence, so `prune.sh` judges it by the
+plan's rules: small text files stay forever, and anything else (including
+ignored config such as an env file) becomes removable once the plan is done,
+integrated, no longer among the `--keep-plans` newest completed plans, and past
+retention or selected by the size budget. Config that must outlive the plan is
+not worktree leftover: put it in the primary checkout or its owner's location,
+never in evidence.
 
 Run `git worktree remove <exact-owned-path>` from the primary checkout, then
 `rmdir` an empty dedicated container. Do not force-remove, unlock, or sweep
@@ -1532,6 +1562,61 @@ available for investigation. An unsafe removal must not be used to pass this
 step: preserve the checkout and report the pending cleanup. The completion
 signal must include this disposition; a removal failure does not change the
 plan's implementation result or disappear silently.
+
+**Removal offer (success path only, last action of this step, plan 103).** Make
+it only when a user is present: the user invoked `/mstack-run` directly in this
+interactive session. Never under `/goal` (scoped or not, including the scoped
+`/goal` the failed-plan recovery flow starts), a loop, a worker or a headless
+run. This is your judgment from your own invocation context, not a script
+check: argument parsing strips `/goal`, so no helper can tell. When in doubt,
+do not ask (same rule as the Paperclip offer: workers, auto-init and headless
+runs never prompt). Unattended runs print nothing beyond the step 9c footer;
+wrap-up repeats the offer later.
+
+Re-run the report with an approval file, drop every worktree this step
+retained in this run (preview, configured dependency, live session or any other
+reason given above; this step checks things prune cannot see), and take the
+counts from what is left, never from the unfiltered footer:
+
+```bash
+# RETAINED_WORKTREES: one exact path per line, every worktree retained above.
+PRUNE_APPROVAL=$(mktemp "${TMPDIR:-/tmp}/mstack-prune-approval-XXXXXX") || PRUNE_APPROVAL=""
+if [ -n "$PRUNE_APPROVAL" ] && [ -r "$SKILL_DIR/scripts/prune.sh" ] \
+  && PRUNE_OFFER=$(bash "$SKILL_DIR/scripts/prune.sh" --repo "$REPO_ROOT" --write-approval "$PRUNE_APPROVAL"); then
+  # prune.sh writes physical paths; canonicalize the retained ones the same way.
+  PRUNE_RETAINED=$(printf '%s\n' "${RETAINED_WORKTREES:-}" | while IFS= read -r p; do
+    [ -n "$p" ] || continue
+    (cd -P -- "$p" 2>/dev/null && pwd -P) || printf '%s\n' "$p"
+  done)
+  awk -F'\t' 'NR == FNR { if ($0 != "") drop[$0] = 1; next } !($1 in drop)' \
+    <(printf '%s\n' "$PRUNE_RETAINED") "$PRUNE_APPROVAL" > "$PRUNE_APPROVAL.kept" \
+    && mv -- "$PRUNE_APPROVAL.kept" "$PRUNE_APPROVAL"
+  # N/X: run-state entries and their media bytes; M/Y: worktrees and their bytes.
+  # Only `prune` lines are summed; `large` lines repeat a path and never count.
+  if [ -s "$PRUNE_APPROVAL" ]; then
+    read -r PRUNE_N PRUNE_X PRUNE_M PRUNE_Y < <(awk -F'\t' '
+      NR == FNR { ok[$1] = 1; next }
+      $1 == "prune" && ($4 in ok) { if ($2 == "worktree") { m++; y += $3 } else { n++; x += $3 } }
+      END { printf "%d %.0f %d %.0f\n", n, x, m, y }' "$PRUNE_APPROVAL" <(printf '%s\n' "$PRUNE_OFFER"))
+  fi
+fi
+```
+
+When the filtered approval file is empty (or the report could not run), there
+is no question. Otherwise ask once, through
+[question routing](references/question-routing.md), stating both effects with
+the sizes in GB: "Move the media files of `PRUNE_N` finished run-state entries
+(`PRUNE_X`; their text stays) to the Trash, and remove `PRUNE_M` integrated
+worktrees (`PRUNE_Y`) with `git worktree remove`?" Only on a yes:
+
+```bash
+bash "$SKILL_DIR/scripts/prune.sh" --repo "$REPO_ROOT" --apply --paths-from "$PRUNE_APPROVAL"
+```
+
+The approval file carries a fingerprint per path, so nothing that became
+eligible, or was replaced at the same path, after the question is touched.
+Print its action lines; a `failed` line (exit 42) is reported and does not
+change the plan's result. Remove the approval file afterwards, yes or no.
 
 ## Step 8: Signal completion
 

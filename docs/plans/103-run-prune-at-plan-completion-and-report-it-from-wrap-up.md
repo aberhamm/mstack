@@ -1,7 +1,7 @@
 ---
 id: 103
 title: Run prune at plan completion and report it from wrap-up
-status: in-progress
+status: done
 blocked-by: [102]
 priority:
 goal: prune-mstack-run-state
@@ -9,6 +9,7 @@ allows-migrations: false
 needs-review: none
 review-required: eng
 created: 2026-12-10
+completed: 2026-12-13
 qa: automated
 reviews:
   - type=eng verdict=approved date=2026-12-12 by=plan-eng-review
@@ -275,3 +276,29 @@ Checks:
 - **VERDICT:** ENG CLEARED — ready to implement (after 102).
 
 NO UNRESOLVED DECISIONS
+
+## Implementation Notes
+
+Implemented 2026-12-13 by an mstack-run worker (Claude Opus 5.5), no
+deviations from the Design section.
+
+- `skills/mstack-run/SKILL.md`: report-only step 9c after the tag and step 9b
+  runs `prune.sh` without `--apply` and prints the four total lines and the
+  budget line; a missing or failing `prune.sh` prints one "prune report
+  unavailable" line and leaves the plan's result unchanged. The order line
+  ends "-> 9c. prune report". Step 7e names
+  `.mstack/evidence/plan-${PLAN_ID}/worktree-<worktree-name>/` as the evidence
+  path, states that anything there except small text becomes removable under
+  102's rules, and ends with the removal offer made only when the agent judges
+  a user present (filtered approval file, worktrees kept on purpose dropped,
+  `--apply --paths-from` only on a yes).
+- `skills/mstack-wrap-up/SKILL.md`: resolves `PRUNE_HELPER` from the installed
+  copy only, prints `PRUNE=<path|none>`, runs the report while merging
+  findings in terminal mode, and offers removal as one finding run only when
+  picked by name, never under Apply all.
+- Tests: `prune-smoke.sh` case 22; a plan-103 block in
+  `wrapup-ending-smoke.sh` (failed with 6 missing phrases before the wrap-up
+  edit, passes after). `prune-smoke.sh` and `repo-smoke.sh` were run under WSL
+  because `prune-smoke.sh` case 2 already fails under Git Bash.
+- Health gate PASS, composite 7.0; verification 8/8, one manual check left for
+  human review.

@@ -818,4 +818,35 @@ expect_line "case21 swap" "$(printf 'skip\trun-state\t%s\tchanged-since-report' 
 [ -f "$E/video.mp4" ] || fail "case21: swapped entry partly moved"
 ok "case 21: no-trash, not-approved, changed fingerprint and symlink swap all leave entries alone"
 
+# Case 22 (plan 103): the location mstack-run Step 7e names for files kept
+# from a removed worktree, .mstack/evidence/plan-<id>/worktree-<name>/, is part
+# of its plan's evidence entry, never an entry of its own. Plans 9 and 10 are
+# newer, so plan 7 falls outside the default --keep-plans 3. The apply goes
+# through the same --write-approval / --paths-from pair the removal offer uses.
+R="$(base_repo)"
+done_plan "$R" 009 009 60
+done_plan "$R" 010 010 50
+E7="$R/.mstack/evidence/plan-007"
+mkfile "$E7/summary.md" 1
+mkfile "$E7/worktree-x/notes.txt" 2
+mkfile "$E7/worktree-x/capture.mp4" 2048
+age "$E7" 30
+APPROVAL22="$SUITE_TMP/approval22"
+rp "$R" --write-approval "$APPROVAL22"
+expect_rc "case22 report" 0
+expect_line "case22" "$(prune_rs "$E7" eligible "$E7/worktree-x/capture.mp4")"
+[ "$(grep -cF -- "$E7" <<< "$OUT")" = 1 ] || fail "case22: plan-007 is not exactly one entry:"$'\n'"$OUT"
+expect_no "case22" "$E7/worktree-x"
+[ "$(cut -f1 "$APPROVAL22")" = "$E7" ] || fail "case22: approval file does not name exactly plan-007: $(cat "$APPROVAL22")"
+T="$SUITE_TMP/trash22"; mkdir -p "$T"
+text_before="$(md5 "$E7/summary.md") $(md5 "$E7/worktree-x/notes.txt")"
+MSTACK_TRASH_DIR="$T" run_apply "$R" --budget-gb 0 --paths-from "$APPROVAL22"
+expect_rc "case22 apply" 0
+TE="$(find "$T" -mindepth 1 -maxdepth 1 -name "$(basename "$R")-evidence-plan-007-*")"
+[ -n "$TE" ] && [ -f "$TE/worktree-x/capture.mp4" ] || fail "case22: media not in the trash at worktree-x/: $(find "$T")"
+expect_line "case22" "$(printf 'trashed\trun-state\t%s\t%s' "$E7" "$TE")"
+[ ! -e "$E7/worktree-x/capture.mp4" ] || fail "case22: media left in place"
+[ "$text_before" = "$(md5 "$E7/summary.md") $(md5 "$E7/worktree-x/notes.txt")" ] || fail "case22: text changed or moved"
+ok "case 22: a worktree-<name>/ folder in plan evidence is part of its plan's entry; its media goes, its text stays"
+
 echo "[prune-smoke] all $PASSED cases passed"

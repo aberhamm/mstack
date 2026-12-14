@@ -3,6 +3,10 @@
 # directives (execute-in-flow findings, guarded litter deletion, a combined
 # git-hygiene file list, and the unconditional close-or-handoff ending).
 #
+# Plan 103 adds a block for the prune report and its removal offer (the
+# PRUNE=<path|none> mode line, the prune.sh calls, and the one named
+# exception to the delete guardrail), for the same reason.
+#
 # WHAT THIS GUARDS. Plan 092 is a PROSE change: no script's behavior moved,
 # only what skills/mstack-wrap-up/SKILL.md tells a model to do. There is no
 # exit code to regress and no test harness that exercises a markdown skill
@@ -158,11 +162,27 @@ if load "$WRAPUP"; then
     "do not ask to close this session at all"
   need "the override cites the guardrail it is protecting" \
     "NEVER close a session that"
+
+  # --- Plan 103: the prune report and its removal offer ---------------------
+  need "the prune helper says which mode it is in" "PRUNE=<path|none>"
+  # shellcheck disable=SC2016 # literal SKILL.md text, not shell to expand
+  need "the prune helper resolves without exiting and without a checkout fallback" \
+    'PRUNE_HELPER=""; d="$(skill_dir mstack-run)" && PRUNE_HELPER="$d/scripts/prune.sh"'
+  # shellcheck disable=SC2016 # literal SKILL.md text, not shell to expand
+  need "the report is a prune.sh call on the wrap-up's repo" \
+    'bash "$PRUNE_HELPER" --repo "$REPO_ROOT" --write-approval'
+  # shellcheck disable=SC2016 # literal SKILL.md text, not shell to expand
+  need "a picked prune finding applies only the approved paths" \
+    'bash "$PRUNE_HELPER" --repo "$REPO_ROOT" --apply --paths-from'
+  need "the delete guardrail names the prune finding as its one exception" \
+    "one named exception"
+  need "the prune offer is a deletion-class finding, never in Apply all" \
+    "excluded from Apply all exactly like a litter-deletion finding"
 fi
 
 if [ "$FAILED" -gt 0 ]; then
   echo "[wrapup-ending-smoke] $FAILED directive(s) missing, $PASSED present" >&2
-  echo "Plan 092 is prose: a missing directive means wrap-up silently reverted to propose-only / finding-gated hand-off / a closable can_close_self=false session." >&2
+  echo "Plans 092 and 103 are prose: a missing directive means wrap-up silently reverted to propose-only / finding-gated hand-off / a closable can_close_self=false session / an unreported or unguarded prune." >&2
   exit 1
 fi
 

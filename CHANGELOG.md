@@ -7,6 +7,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 ## [Unreleased]
 
 ### Added
+- **Finished-plan cleanup is reported and offered.** After each plan,
+  `mstack-run` prints how much finished-plan state `prune.sh` could remove,
+  without removing anything. When you ran it yourself (not under `/goal` or a
+  loop), it then offers once to move the eligible media to the Trash and
+  remove leftover worktrees, and does so only on a yes. `mstack-wrap-up`
+  prints the same report and lists removal as a finding you pick by name;
+  Apply all never runs it. Evidence kept from a removed worktree now goes to
+  `.mstack/evidence/plan-<id>/worktree-<name>/`, where prune recognises it.
 - **Stuck-state notifications.** Set `notify.tool` once (a shell command, or
   an `mcp__` tool the harness allows) and `mstack-run` sends a one-line
   message, naming the plan, the reason and the command that fixes it, when

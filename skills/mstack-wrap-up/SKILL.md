@@ -93,7 +93,7 @@ ending question still runs, offering Hand off and Stay open (see **Ending**).
 
 ## Resolve helpers
 
-At the start of any invocation, resolve the three deterministic helpers through
+At the start of any invocation, resolve the four deterministic helpers through
 the shared installation resolver:
 
 Every helper here is invoked as `bash "$HELPER" ...`, so the precondition is
@@ -119,12 +119,28 @@ SCAN_HELPER="$(skill_dir mstack-run)/scripts/wrapup-scan.sh"
 REVIEW_GATE="$(skill_dir mstack-run)/scripts/review-gate.sh"
 [ -n "${REVIEW_GATE:-}" ] || REVIEW_GATE="$(git rev-parse --show-toplevel 2>/dev/null)/skills/mstack-run/scripts/review-gate.sh"
 [ -r "$REVIEW_GATE" ] || REVIEW_GATE=""
+
+# prune.sh moves files, so it comes from the installed mstack-run only: no
+# fallback to the checkout being wrapped up, and no exit when skill_dir fails.
+PRUNE_HELPER=""; d="$(skill_dir mstack-run)" && PRUNE_HELPER="$d/scripts/prune.sh"
+[ -r "$PRUNE_HELPER" ] || PRUNE_HELPER=none
 ```
 
-**Report which helpers resolved.** Print `REVIEW_GATE=<path|none>` (alongside the
-other two) once at the start. An empty `REVIEW_GATE` is a legitimate degraded
-mode, but it must be *visible* — this whole class of bug is invisible precisely
-because the degraded path produces plausible output.
+**Report which helpers resolved.** Print `REVIEW_GATE=<path|none>` and
+`PRUNE=<path|none>` (alongside the other two) once at the start, in every mode.
+An empty `REVIEW_GATE` is a legitimate degraded mode, but it must be *visible* —
+this whole class of bug is invisible precisely because the degraded path
+produces plausible output.
+
+`PRUNE_HELPER` deliberately differs from the three above. Wrap-up runs in
+arbitrary repos, and a fallback to `$(git rev-parse --show-toplevel)/skills/...`
+would let the repo being wrapped up supply the code that moves files (the
+`AGENTS.md` rule against deriving shared resources from checkout ancestry). It
+also must not copy their form: a failed `skill_dir` there still yields a
+nonempty `/scripts/...` path, so their checkout fallback never fires. An
+installed copy that predates `prune.sh` prints `PRUNE=none` and wrap-up skips
+the prune report, even in the mstack source checkout; updating the install
+restores it.
 
 No helper is fatal when absent. A missing `wrapup-scan.sh` means Pass A still
 runs and the output is labeled recall-only. A missing `handoff.sh` leaves
@@ -135,7 +151,8 @@ file is then treated as **authored** (surfaced) — the absent discriminator can
 only make wrap-up ask more, never less (see **An uncommitted plan file: three
 tiers**). `review-gate.sh` is used here in **exactly one read-only mode**,
 `plan-authored`; wrap-up never calls `record`, `backfill`, or any `assert-*`
-subcommand, and never writes review state.
+subcommand, and never writes review state. `PRUNE=none` means no prune report
+and no prune finding.
 
 ## Mode detection
 
@@ -336,6 +353,57 @@ not a write — e.g. `This run deleted: scratch/probe.sh (untracked
 scaffolding, approved)`. An untracked path that no longer exists needs no
 commit; it has simply left `git status`.
 
+### Prune report and the prune finding (terminal mode only)
+
+Run the prune report for the wrap-up's repo here, while merging, so the
+findings question can carry the offer. Skip this whole subsection in
+mid-session mode and when `PRUNE_HELPER=none`; only the `PRUNE=` mode line
+appears then.
+
+```bash
+REPO_ROOT="$(git rev-parse --show-toplevel)"
+PRUNE_APPROVAL=$(mktemp "${TMPDIR:-/tmp}/mstack-prune-approval-XXXXXX") || PRUNE_APPROVAL=""
+if [ -n "$PRUNE_APPROVAL" ] \
+  && PRUNE_REPORT=$(bash "$PRUNE_HELPER" --repo "$REPO_ROOT" --write-approval "$PRUNE_APPROVAL"); then
+  PRUNE_FOOTER=$(printf '%s\n' "$PRUNE_REPORT" | grep -E '^(total|budget)')
+  # N/X: run-state entries and their media bytes; M/Y: worktrees and their bytes.
+  # Only `prune` lines are summed; `large` lines repeat a path and never count.
+  if [ -s "$PRUNE_APPROVAL" ]; then
+    read -r PRUNE_N PRUNE_X PRUNE_M PRUNE_Y < <(awk -F'\t' '
+      NR == FNR { ok[$1] = 1; next }
+      $1 == "prune" && ($4 in ok) { if ($2 == "worktree") { m++; y += $3 } else { n++; x += $3 } }
+      END { printf "%d %.0f %d %.0f\n", n, x, m, y }' "$PRUNE_APPROVAL" <(printf '%s\n' "$PRUNE_REPORT"))
+  fi
+else
+  PRUNE_FOOTER="prune report unavailable"
+fi
+```
+
+`PRUNE_FOOTER` is the four `total` lines and the `budget` line; the **Ending**
+always prints it. When the approval file is non-empty, also print it here with
+the scan results, as the context for exactly one added finding:
+"prune: move the media files of `PRUNE_N` finished run-state entries
+(`PRUNE_X`, in GB; their text stays) to the Trash, and remove `PRUNE_M`
+integrated worktrees (`PRUNE_Y`) with `git worktree remove` → `prune.sh
+--apply`". It belongs to the **deletion class**: it is acted on only when the
+user picks it by name, it is excluded from Apply all exactly like a
+litter-deletion finding, and with more than 4 findings it goes in the
+deletions-only multiSelect or the `Pick` slot. When there are no other
+findings, the offer is itself the single findings question (a multiSelect of
+one), so the 0–2 findings budget is never exceeded. When picked, during
+**Route execution order**:
+
+```bash
+bash "$PRUNE_HELPER" --repo "$REPO_ROOT" --apply --paths-from "$PRUNE_APPROVAL"
+```
+
+The approval file carries a fingerprint per path, so nothing that became
+eligible, or was replaced at the same path, after the question is touched.
+Report its `trashed`/`removed` lines in **Say what this run wrote** as
+deletions (`This run trashed: <entry> media` / `This run removed worktree:
+<path>`), and any `skip` or `failed` line as is. Remove the approval file once
+the flow is past routing, picked or not.
+
 ### An uncommitted plan file: three tiers, not two
 
 An untracked or modified `docs/plans/NNN-*.md` is **never litter** — no route
@@ -441,6 +509,9 @@ Recall: nothing in any category
 Scan: clean (/Users/me/dev/myrepo)
 ✅ cleared to close
 ```
+
+The prune footer the **Ending** prints sits outside those ~3 lines, like the
+ending question itself; a clean prune report adds no finding and no question.
 
 When every recall category is empty, collapse them to that **single line** —
 do not print five empty category paragraphs. Five empty paragraphs is a **spec
@@ -580,8 +651,9 @@ Findings questions, by count of findings:
   - `Apply all` → apply every **non-deletion** finding via its route; a
     proposed doc edit still shows its diff as part of the finding, then
     writes, exactly like any other route (see **Write policy**). Any
-    pending litter-deletion finding is excluded from `Apply all` by
-    construction (see **Litter deletion**) and, if any are pending, spends
+    pending litter-deletion finding, and the prune finding, is excluded from
+    `Apply all` by construction (see **Litter deletion** and **Prune report
+    and the prune finding**) and, if any are pending, spends
     the **second** findings-question slot below on a deletions-only
     multiSelect — it is never left as free text.
   - `Pick` → spends the **second** findings-question: a multiSelect of the
@@ -605,7 +677,8 @@ A reply is a number/letter list — minimal typing is the floor, never a free-te
 
 Routes execute **after** the findings question(s) and **before** the verdict —
 every selected route (doc edit, `mstack-plan-new`, `mstack-changelog`,
-`mstack-stash`, an eligible litter deletion) writes or deletes at this point, in
+`mstack-stash`, an eligible litter deletion, the prune finding) writes or
+deletes at this point, in
 whatever order is convenient. `mstack-handoff` is never a findings route (see
 **Router**) — it is reached only from the **Ending** question, below, which
 always runs last.
@@ -771,6 +844,11 @@ git-hygiene question (it is a pre-close disposition, not a finding). That is
 why the ceiling is 2 findings + 1 git-hygiene + 1 ending = 4 questions and
 never more, reached only by a dirty-tree terminal session.
 
+Before the ending question, print the prune footer again (`PRUNE_FOOTER` from
+**Prune report and the prune finding**; re-run the report without
+`--write-approval` if the prune finding was applied, so the footer shows what
+is left). Nothing is printed when `PRUNE=none`.
+
 It offers up to three options, gated purely on the `cctrl-status` fields
 captured during the **cctrl probe** (`available`, `can_close_self`) — never
 inferred from anything else:
@@ -900,7 +978,10 @@ Each of these is a rule, not a preference.
   finding the user picked by name may be removed, and only when its path is
   untracked (see **Litter deletion**). Deletion is always an exact `rm --
   <path>`; never a glob, never `git clean`, never a dirname-derived pattern,
-  never a tracked path.
+  never a tracked path. This rule has one named exception: the prune finding,
+  when picked by name, runs `prune.sh --apply --paths-from` on its approval
+  file (Trash moves of media files, and `git worktree remove`, which refuses
+  dirty worktrees), and nothing else.
 - **NEVER close a session that `can_close_self=false`**, and never mention
   closing as an action when `available=false`. The close offer is gated purely
   on those `cctrl-status` fields.
@@ -920,7 +1001,9 @@ Each of these is a rule, not a preference.
   closes whenever they want.
 - Don't delete a tracked path, ever, and don't delete an untracked one unless
   the user individually named that exact finding — never as part of a blanket
-  `Apply all`, never with a glob.
+  `Apply all`, never with a glob. The prune finding is the one exception to
+  `rm --`, and it too runs only when picked by name.
+- Don't run the prune report, or offer the prune finding, in mid-session mode.
 - Don't ask a third findings-question. >4 findings is triage-then-top-4, never
   a second page of options.
 - Don't ask an ending question at all in mid-session mode.
