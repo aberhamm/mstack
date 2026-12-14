@@ -196,6 +196,26 @@ else
 fi
 chmod 644 "$CFG"
 
+# --- 8b. The jq-less json_get reader works under a POSIX awk (plan 064) ----
+# rule_enabled reads rules.<key> through json_get, and without jq that is the
+# two-level awk reader. It used gawk's three-argument match(), which macOS awk,
+# mawk and `gawk --posix` reject, so on those machines no disable was readable.
+# The awk wrapper forces POSIX mode on gawk; any other awk already rejects the
+# gawk form.
+POSIX_AWK="$TMP/posix-awk"; mkdir -p "$POSIX_AWK"
+real_awk="$(command -v awk)" || fail "awk not found"
+posix_flag=""
+case "$("$real_awk" --version 2>/dev/null </dev/null)" in *"GNU Awk"*) posix_flag="--posix" ;; esac
+# shellcheck disable=SC2016  # the wrapper forwards its own arguments
+printf '#!/bin/bash\nexec %q %s "$@"\n' "$real_awk" "$posix_flag" > "$POSIX_AWK/awk"
+chmod +x "$POSIX_AWK/awk" || fail "cannot make the awk wrapper executable"
+printf '{\n  "rules": {\n    "premise": false\n  }\n}\n' > "$TMP/posix-rules.json"
+got="$( cd "$TMP" && PATH="$POSIX_AWK:$PATH" bash -c \
+  '. "$1/lib.sh"; has_jq() { return 1; }; json_get "$2" rules.premise' \
+  _ "$SCRIPT_DIR" "$TMP/posix-rules.json" 2>&1 )"
+[ "$got" = "false" ] || fail "jq-less json_get under a POSIX awk must read rules.premise as false, got: $got"
+ok "without jq, json_get reads a two-level key under a POSIX awk"
+
 # --- 9. config.sh set validates the rule keys ------------------------------
 # A typo must be REJECTED, not silently written: a misspelled key is a rule the
 # user believes they configured and did not.

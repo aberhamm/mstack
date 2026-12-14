@@ -25,7 +25,9 @@ FAILURES:none
 
 A category with no detected tool reports `SKIPPED` and its weight is
 redistributed over the categories that ran, so a repo without Playwright is
-not penalised for the `e2e` line.
+not penalised for the `e2e` line. A tool that exits nonzero with output the
+scorer cannot parse (no diagnostic it recognises) scores 4; the count-based
+thresholds only grade failures it could parse.
 
 **Progress:** After parsing the health output, print:
 ```
@@ -37,7 +39,8 @@ The legal VERDICT values are exactly `PASS`, `PASS-WAIVED`, `FAIL`,
 value may be reported.
 
 Act on the VERDICT line:
-- **PASS** (composite >= 7.0, no category at 0) → proceed to Step 5b
+- **PASS** (composite >= 7.0, no category at 0, and no unwaived typecheck,
+  test or e2e failure) → proceed to Step 5b
 - **NONE-DECLARED** (zero tools detected, and the repo declares `- none:` under
   `## Health Stack` in AGENTS.md/CLAUDE.md) → the gate is satisfied by explicit
   declaration; `COMPOSITE` is the literal `n/a`. Proceed to Step 5b.
@@ -46,18 +49,25 @@ Act on the VERDICT line:
   5b exactly as for PASS. Report `HEALTH_WAIVED` from the `WAIVED:` line.
   `COMPOSITE` is `n/a` only when every category that ran was waived and at
   least one by a passing baseline-delta comparison.
-- **FAIL** (composite < 7.0, or any category at 0) → enter investigation
+- **FAIL** (composite < 7.0, any category at 0, or an unwaived typecheck,
+  test or e2e category whose command exited nonzero, whatever its score or the
+  composite) → enter investigation. `COMPOSITE` stays numeric. A failing lint,
+  dead-code or shell category alone does not force FAIL; the verdict follows
+  the composite and the any-zero rule.
 - **REGRESSED** (composite dropped >= 1.0 from previous) → enter investigation
 - **NO-TOOLS** (zero tools detected across ALL categories, and the repo never
   declared it has none — exit code 31) → **hard failure, not a skip.** Absence
   of configuration means "not yet declared", never "nothing required". Step 7
   failure path with reason `health-gate-unavailable`.
-- **FAIL with `FAILURES:config-unreadable` or `FAILURES:internal-no-active-weight`**
-  (exit code 36) → the gate could not score the repo for a reason that is
-  mstack's fault: the category weights were unreadable, or a detected category
-  carried no weight into the composite. `COMPOSITE` is the literal `n/a`. Step 7
-  failure path with reason `health-gate-unavailable`; fix the config (or the
-  bug) rather than re-running.
+- **FAIL with `FAILURES:config-unreadable`, `FAILURES:internal-no-active-weight`
+  or `FAILURES:jq-missing`** (exit code 36) → the gate could not score the repo
+  for a reason that is mstack's fault or its environment's: the category
+  weights were unreadable, a detected category carried no weight into the
+  composite, or jq is not on `PATH` (every `health.*` setting is three levels
+  deep and unreadable without it, so no tool command runs). `COMPOSITE` is the
+  literal `n/a`. Step 7 failure path with reason `health-gate-unavailable`; fix
+  the config, install jq (or fix the bug) rather than re-running. A repo that
+  declares `- none:` still gives `NONE-DECLARED` without jq.
 
 ## Health waivers (plan 099)
 
@@ -90,9 +100,12 @@ when `PLAN_ID` is set. Per failing category:
   other category can only be blanket-waived.
 - delta finds new identities → scored normally, `FAILURES` gains
   `waiver-delta-regressed:<cat>`; unparseable output → `waiver-noncomparable:<cat>`;
-  an unhonoured waiver → `waiver-invalid:<cat>`. These notes do not force
-  `FAIL` by themselves: the category falls back to its normal score, exactly as
-  without a waiver, and the verdict follows the composite.
+  an unhonoured waiver → `waiver-invalid:<cat>`. The category falls back to
+  its normal score, exactly as without a waiver, so it is unwaived: on
+  `typecheck`, `test` or `e2e` one of these notes (`waiver-delta-regressed`,
+  `waiver-noncomparable`, `waiver-invalid`) now fails the gate like any other
+  unwaived failure there; on lint, dead code or shell the verdict follows the
+  composite.
 
 A `WAIVED` category is excluded from the composite like `SKIPPED` (never scored
 10). If every category that ran is waived and none by delta, the verdict is

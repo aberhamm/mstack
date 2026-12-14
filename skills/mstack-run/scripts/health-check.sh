@@ -38,6 +38,9 @@ load_health_config() {
 }
 
 # Score a tool's output. Args: category, exit_code, output
+# A nonzero exit with no parsed diagnostic scores 4: the count thresholds only
+# grade a failure the scorer could parse (plan 064). The score is the dashboard
+# number; cmd_run decides hard failures.
 score_category() {
   local cat="$1" exit_code="$2" output="$3"
   if [ "$exit_code" = "SKIPPED" ]; then echo "SKIPPED"; return; fi
@@ -48,6 +51,7 @@ score_category() {
       count=$(echo "$output" | grep -c "error TS" 2>/dev/null || true)
       count="${count:-0}"
       if [ "$exit_code" -eq 0 ] && [ "$count" -eq 0 ]; then echo 10
+      elif [ "$count" -eq 0 ]; then echo 4
       elif [ "$count" -lt 10 ]; then echo 7
       elif [ "$count" -lt 50 ]; then echo 4
       else echo 0; fi ;;
@@ -56,6 +60,7 @@ score_category() {
       count=$(echo "$output" | grep -ciE "error|warning|warn" 2>/dev/null || true)
       count="${count:-0}"
       if [ "$exit_code" -eq 0 ] && [ "$count" -eq 0 ]; then echo 10
+      elif [ "$count" -eq 0 ]; then echo 4
       elif [ "$count" -lt 5 ]; then echo 7
       elif [ "$count" -lt 20 ]; then echo 4
       else echo 0; fi ;;
@@ -81,6 +86,7 @@ score_category() {
       count=$(echo "$output" | grep -ciE "unused|dead|unreachable" 2>/dev/null || true)
       count="${count:-0}"
       if [ "$exit_code" -eq 0 ] && [ "$count" -eq 0 ]; then echo 10
+      elif [ "$count" -eq 0 ]; then echo 4
       elif [ "$count" -lt 5 ]; then echo 7
       elif [ "$count" -lt 20 ]; then echo 4
       else echo 0; fi ;;
@@ -88,6 +94,7 @@ score_category() {
       count=$(echo "$output" | grep -c "^In .* line" 2>/dev/null || true)
       count="${count:-0}"
       if [ "$exit_code" -eq 0 ] && [ "$count" -eq 0 ]; then echo 10
+      elif [ "$count" -eq 0 ]; then echo 4
       elif [ "$count" -lt 5 ]; then echo 7
       else echo 4; fi ;;
     *) echo 0 ;;
@@ -274,14 +281,23 @@ cmd_run() {
   # Zero tools across ALL categories: block unless declared (plan 043).
   # A single empty category is not this state — a JS repo with typecheck+lint+
   # test and no `.sh` files detects tools and never lands here.
+  if [ -z "$tools" ] && guidance_declares_none; then
+    warn "no health check tools detected; repo declares '- none:' under '## Health Stack'"
+    echo "VERDICT:NONE-DECLARED"
+    echo "COMPOSITE:n/a"
+    echo "FAILURES:none"
+    return 0
+  fi
+
+  # Without jq no health.* setting is readable (all are three levels deep), so
+  # configured commands read as empty and weights as unreadable. Name the real
+  # cause before NO-TOOLS or config-unreadable can point elsewhere (plan 064).
+  has_jq || emit_failure "jq-missing" \
+    "jq is not on PATH. Every health.* setting is three levels deep and cannot
+     be read without it, so configured commands and weights are invisible.
+     Install jq and re-run."
+
   if [ -z "$tools" ]; then
-    if guidance_declares_none; then
-      warn "no health check tools detected; repo declares '- none:' under '## Health Stack'"
-      echo "VERDICT:NONE-DECLARED"
-      echo "COMPOSITE:n/a"
-      echo "FAILURES:none"
-      return 0
-    fi
     echo "VERDICT:NO-TOOLS"
     echo "COMPOSITE:n/a"
     echo "FAILURES:no-tools-detected"
@@ -320,6 +336,9 @@ cmd_run() {
   # Run each tool and score
   local s_typecheck="SKIPPED" s_lint="SKIPPED" s_test="SKIPPED" s_e2e="SKIPPED" s_deadcode="SKIPPED" s_shell="SKIPPED"
   local failures=""
+  # An unwaived failing typecheck, test or e2e run fails the gate whatever the
+  # composite; lint, dead code and shell stay score-based (plan 064).
+  local hard_fail=false
 
   # Waivers (plan 099). Each category's UNTRUNCATED output is tee'd to a
   # private temp file used only for a baseline-delta comparison; scoring keeps
@@ -384,6 +403,7 @@ cmd_run() {
 
     if [ "$exit_code" -ne 0 ] && [ "$is_waived" = false ]; then
       failures="${failures:+$failures, }$cat"
+      case "$cat" in typecheck|test|e2e) hard_fail=true ;; esac
     fi
   done <<< "$tools"
   [ -n "$waiver_notes" ] && failures="${failures:+$failures, }$waiver_notes"
@@ -452,7 +472,7 @@ cmd_run() {
       [ "$s" -eq 0 ] && any_zero=true
     done
 
-    if [ "$composite" -lt 70 ] || [ "$any_zero" = "true" ]; then
+    if [ "$composite" -lt 70 ] || [ "$any_zero" = "true" ] || [ "$hard_fail" = true ]; then
       verdict="FAIL"
     elif [ -n "$waived" ]; then
       verdict="PASS-WAIVED"
@@ -464,16 +484,14 @@ cmd_run() {
   local prev
   prev="$(jsonl_last "$HISTORY_FILE" 2>/dev/null || true)"
   if [ -n "$prev" ] && [ "$composite_str" != "n/a" ] && { [ "$verdict" = "PASS" ] || [ "$verdict" = "PASS-WAIVED" ]; }; then
-    if has_jq; then
-      local prev_score
-      prev_score=$(echo "$prev" | jq -r '.score // 0' 2>/dev/null || echo "0")
-      local prev_int=${prev_score%.*}
-      local prev_frac=${prev_score#*.}
-      prev_frac=${prev_frac:-0}
-      local prev_scaled=$((prev_int * 10 + prev_frac))
-      local drop=$((prev_scaled - composite))
-      [ "$drop" -ge 10 ] && verdict="REGRESSED"
-    fi
+    local prev_score
+    prev_score=$(echo "$prev" | jq -r '.score // 0' 2>/dev/null || echo "0")
+    local prev_int=${prev_score%.*}
+    local prev_frac=${prev_score#*.}
+    prev_frac=${prev_frac:-0}
+    local prev_scaled=$((prev_int * 10 + prev_frac))
+    local drop=$((prev_scaled - composite))
+    [ "$drop" -ge 10 ] && verdict="REGRESSED"
   fi
 
   # Persist to health history. SKIPPED and WAIVED categories are null; an n/a

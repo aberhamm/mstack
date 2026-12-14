@@ -1,7 +1,7 @@
 ---
 id: 064
 title: Health verdict hardening — a failing tool can no longer yield PASS
-status: in-progress
+status: done
 blocked-by: []
 priority: 23
 goal: audit-remediation-roadmap
@@ -350,3 +350,22 @@ Approval readiness: PASS.
 - `waiver-smoke.sh` case L3 already builds a jq-free tool directory.
 - `health-score-smoke.sh` already has the fixture repo, `write_config`,
   `field` and `scaled` helpers.
+
+## Implementation Notes
+
+`score_category` scores 4 for a nonzero typecheck, lint, deadcode or shell
+exit with no parsed diagnostic, and `cmd_run` forces `VERDICT:FAIL` for an
+unwaived nonzero typecheck, test or e2e run while still printing a numeric
+composite. The jq check now sits after the `- none:` return and before
+NO-TOOLS: a missing jq gives `FAIL`, `COMPOSITE:n/a`, `FAILURES:jq-missing`,
+exit 36, and no tool runs; the `has_jq` guard around REGRESSED is gone.
+`json_get` reads two-level keys with POSIX `sub()` instead of gawk's
+three-argument `match()` (old and new readers match on every key callers
+use, under gawk, mawk and `gawk --posix`). Before the fix, fixture A against
+the old `health-check.sh` printed `TYPECHECK:7`, `FAILURES:typecheck` and
+`VERDICT:REGRESSED` instead of FAIL. Health gate PASS 7.0; 9/9 verification
+checks passed (`waiver-smoke.sh` 70/70 under WSL; under Git Bash it stops at
+its existing line-141 `file://` shallow clone, before the new case, at HEAD
+too). Worker review found one low issue (SC2337 pipe race in the new
+`rule-toggle-smoke.sh` case), fixed; the independent reviewer approved with
+no findings at confidence 7 or above.

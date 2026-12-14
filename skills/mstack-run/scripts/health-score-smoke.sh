@@ -248,4 +248,92 @@ last="$(tail -1 "$TMP/.mstack/health-history.jsonl")"
   || fail "an unrun e2e must persist as null, not 0 (0 is a real failing score): $last"
 ok "an undetected e2e persists as null, never as a passing-looking 0"
 
+# --- 8. A failing typecheck, test or e2e run never yields PASS (plan 064) ---
+# Pre-fix, fixture A printed VERDICT:PASS COMPOSITE:8.6 TYPECHECK:7: a mypy
+# error the scorer could not parse (it counts only tsc's `error TS`) scored 7,
+# and nothing read FAILURES. The composite here is 7.2, above the bar, so only
+# the hard-fail rule can turn it into FAIL.
+TC_MYPY='sh -c "echo app.py:3: error: Incompatible return value type; exit 1"'
+write_config "typecheck=$TC_MYPY" "test=$PASS_CMD"
+assert_detected "test typecheck"
+out="$(run_hc)"
+[ "$(field "$out" TYPECHECK)" = "4" ] \
+  || fail "a failing typecheck with no parsed diagnostic must score 4, got: $out"
+[ "$(field "$out" VERDICT)" = "FAIL" ] \
+  || fail "an unwaived failing typecheck must FAIL the gate, got: $out"
+[ "$(scaled "$out")" -ge 70 ] \
+  || fail "fixture A must keep a passing composite so only the hard-fail rule fails it, got: $out"
+ok "a failing typecheck with unparsed output scores 4 and forces FAIL over composite $(field "$out" COMPOSITE)"
+
+# Fixture B: a 99%-passing test suite scored 7 and passed at composite 8.0.
+write_config "lint=$PASS_CMD" "test=sh -c \"echo 99 passed, 1 failed; exit 1\""
+out="$(run_hc)"
+[ "$(field "$out" TEST)" = "7" ] || fail "a 99%-passing test suite must keep its score of 7: $out"
+[ "$(field "$out" VERDICT)" = "FAIL" ] || fail "an unwaived failing test suite must FAIL the gate: $out"
+ok "a failing test suite above 95% passing still forces FAIL (composite $(field "$out" COMPOSITE))"
+
+write_config "lint=$PASS_CMD" "e2e=sh -c \"echo 99 pass 1 fail; exit 1\""
+out="$(run_hc)"
+[ "$(field "$out" E2E)" = "7" ] || fail "a 99%-passing e2e suite must keep its score of 7: $out"
+[ "$(field "$out" VERDICT)" = "FAIL" ] || fail "an unwaived failing e2e suite must FAIL the gate: $out"
+ok "a failing e2e suite above 95% passing still forces FAIL (composite $(field "$out" COMPOSITE))"
+
+# Fixture C, the control that keeps lint score-based: without it, the cases
+# above are satisfiable by failing every nonzero exit. History is cleared so
+# the drop from the previous run's composite cannot turn PASS into REGRESSED.
+rm -f "$TMP/.mstack/health-history.jsonl"
+write_config "lint=sh -c \"echo a.py:1:8: F401 os imported but unused; exit 1\"" "test=$PASS_CMD"
+out="$(run_hc)"
+[ "$(field "$out" LINT)" = "4" ] || fail "a failing lint with no parsed diagnostic must score 4: $out"
+[ "$(field "$out" VERDICT)" = "PASS" ] || fail "a failing lint alone must follow the composite, not force FAIL: $out"
+[ "$(scaled "$out")" -ge 70 ] && [ "$(scaled "$out")" -lt 80 ] \
+  || fail "lint 4 @15 + test 10 @25 must land near 7.7, got $(field "$out" COMPOSITE)"
+ok "a failing lint scores 4 and the verdict follows the composite ($(field "$out" COMPOSITE))"
+
+# --- 9. Without jq the gate names jq-missing (plan 064) --------------------
+# Every health.* key is three levels deep, so a jq-less run used to read the
+# configured commands as empty and report NO-TOOLS or config-unreadable,
+# pointing the operator at the wrong fix. Wrappers, not symlinks: Git Bash
+# `ln -s` can copy the executable instead of linking it.
+NOJQ="$TMP/nojq"; mkdir -p "$NOJQ"
+for tool in bash dirname date mktemp rm awk cat grep head sed git tee tail tr cut find mkdir sort; do
+  executable="$(command -v "$tool")" || fail "required fixture tool missing: $tool"
+  # shellcheck disable=SC2016  # the wrapper forwards its own arguments
+  printf '#!/bin/bash\nexec %q "$@"\n' "$executable" > "$NOJQ/$tool"
+  chmod +x "$NOJQ/$tool" || fail "cannot make tool wrapper executable: $tool"
+done
+PATH="$NOJQ" command -v jq >/dev/null 2>&1 && fail "could not hide jq"
+run_nojq() { ( cd "$1" && PATH="$NOJQ" bash "$HC" run 2>/dev/null ); }
+
+# Fixture D: a configured command, jq hidden. The command would create the
+# marker; it must never run.
+write_config "test=: > ran-marker"
+out="$(run_nojq "$TMP")"; rc="$?"
+grep -q '^FAILURES:jq-missing$' <<< "$out" || fail "a jq-less run must name jq-missing: $out"
+[ "$(field "$out" VERDICT)" = "FAIL" ] && [ "$(field "$out" COMPOSITE)" = "n/a" ] \
+  || fail "jq-missing must print VERDICT:FAIL COMPOSITE:n/a: $out"
+[ "$rc" -eq "$EXIT_HEALTH_INTERNAL" ] || fail "jq-missing must exit $EXIT_HEALTH_INTERNAL, got $rc"
+[ ! -e "$TMP/ran-marker" ] || fail "a jq-less run must not execute any tool command"
+ok "jq hidden: a configured repo fails with FAILURES:jq-missing (exit $rc) and runs nothing"
+
+# Fixture E: an auto-detected tool, nothing configured. This used to report
+# config-unreadable and advise `config.sh reset`.
+printf '{}\n' > "$TMP/.mstack/config.json"
+: > "$TMP/go.mod"
+out="$(run_nojq "$TMP")"; rc="$?"
+rm -f "$TMP/go.mod"
+grep -q '^FAILURES:jq-missing$' <<< "$out" || fail "an auto-detected jq-less run must name jq-missing: $out"
+[ "$rc" -eq "$EXIT_HEALTH_INTERNAL" ] || fail "jq-missing must exit $EXIT_HEALTH_INTERNAL, got $rc"
+ok "jq hidden: an auto-detected repo fails with jq-missing, not config-unreadable"
+
+# The `- none:` declaration needs no config, so it still holds without jq.
+NONE="$TMP/none"; mkdir -p "$NONE"
+( cd "$NONE" && git init -q && git config user.email s@e.com && git config user.name s \
+  && printf '# Fixture\n\n## Health Stack\n\n- none: no automated health tools\n' > AGENTS.md \
+  && git add AGENTS.md && git commit -q -m init ) || fail "could not build the none-declared fixture"
+out="$(run_nojq "$NONE")"; rc="$?"
+[ "$(field "$out" VERDICT)" = "NONE-DECLARED" ] && [ "$rc" -eq 0 ] \
+  || fail "a declared-none repo must stay NONE-DECLARED without jq (rc $rc): $out"
+ok "jq hidden: a repo declaring '- none:' still gives NONE-DECLARED, exit 0"
+
 echo "[health-score-smoke] all $PASSED checks passed"

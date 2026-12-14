@@ -202,6 +202,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
   delegation for implementation is now mandated rather than implied.
 
 ### Fixed
+- **A failing typecheck, test or e2e run no longer passes the health gate.**
+  Any of these three exiting nonzero without a valid waiver now gives
+  `VERDICT:FAIL`, whatever the composite; before, a mypy error or one failing
+  test out of a hundred could still give `VERDICT:PASS`. A tool that fails
+  with output the scorer cannot parse now scores 4 instead of 7. Lint, dead
+  code and shell still follow the composite. Without jq the gate now says so
+  (`FAILURES:jq-missing`, exit 36) instead of reporting `NO-TOOLS` or advising
+  a config reset, and the jq-less `rules.<key>` reader works under macOS awk,
+  mawk and `gawk --posix`.
 - **Completed plans link to their work commit.** The archive commit records
   the reference without rewriting the work commit, and stale references in
   existing archives are corrected.

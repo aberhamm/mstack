@@ -311,6 +311,19 @@ out="$(hc "$D39")"
 [ "$(tail -1 "$D39/.mstack/health-history.jsonl" | jq -r '.score')" = "null" ] || fail "n/a must persist as JSON null"
 ok "every category failing, mixed delta+blanket (039 shape) => PASS-WAIVED COMPOSITE:n/a, score null"
 
+# A failing typecheck forces FAIL only when unwaived (plan 064). Control for
+# that rule: a valid blanket waiver next to passing lint and shell must still
+# give PASS-WAIVED with a numeric composite.
+newrepo
+printf '%s\n' "$WF_TSC_BASE" > "$R/out/tsc.txt"
+wf_add_line "$R" "category=typecheck mode=blanket approver=matthew date=$WF_TODAY expires=$E ref=m reason=r fallback=f"
+wf_commit "$R" "typecheck fails, waived blanket"; claim "$R"
+out="$(hc "$R")"
+[ "$(field "$out" VERDICT)" = "PASS-WAIVED" ] || fail "waived failing typecheck must PASS-WAIVED: $out"
+[ "$(field "$out" TYPECHECK)" = "WAIVED" ] || fail "waived typecheck must report WAIVED: $out"
+[ "$(field "$out" COMPOSITE)" = "10.0" ] || fail "lint and shell pass, composite must be 10.0: $out"
+ok "a blanket-waived failing typecheck next to passing categories => PASS-WAIVED, numeric composite"
+
 # capture-baseline refuses a dirty tree and unparseable failing output.
 echo dirt > "$D39/dirt.txt"
 ws "$D39" capture-baseline 001 shell >/dev/null 2>&1 && fail "capture-baseline accepted a dirty tree"

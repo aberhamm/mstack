@@ -111,6 +111,8 @@ EXIT_HEALTH_UNREACHABLE=34
 # EXIT_HEALTH_INTERNAL: health-check.sh `run` — the gate could not score the
 # repo for a reason that is mstack's fault, not the repo's: the category weights
 # were unreadable, or a detected category carried no weight into the composite.
+# `jq-missing` (plan 064) also exits here: without jq no `health.*` setting is
+# readable, so the gate cannot see the configured commands or weights.
 # Distinct from 31 (NO-TOOLS, a repo-configuration problem) because the operator
 # action differs — 31 says "declare your health stack", 36 says "mstack is
 # broken". Both are hard failures; neither is a skip. 35 is deliberately left
@@ -321,10 +323,9 @@ json_get() {
       2) awk -v k1="$1" -v k2="$2" '
            $0 ~ "\""k1"\"" { in_block=1 }
            in_block && $0 ~ "\""k2"\"" {
-             match($0, /: *(.+)/, a) || match($0, /: *"([^"]*)"/, a)
-             gsub(/[," \t]/, "", a[1]); print a[1]; exit
+             v = $0; sub(/^[^:]*: */, "", v); gsub(/[," \t]/, "", v); print v; exit
            }
-           in_block && /}/ && !/\{/ { in_block=0 }
+           in_block && /}/ && !/[{]/ { in_block=0 }
          ' "$file" | head -1 ;;
       *) return 1 ;;
     esac
