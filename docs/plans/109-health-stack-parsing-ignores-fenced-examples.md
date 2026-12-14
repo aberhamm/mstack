@@ -60,18 +60,25 @@ Acceptance criteria:
   count only when they are outside fenced code and inside a real section.
 - [ ] A fence opens on a line starting with up to 3 spaces then ```` ``` ````
   or `~~~` (an info string may follow), and closes on a line made only of the
-  same character, at least as long as the opening run (CommonMark's rule). An
-  unclosed fence runs to end of file, so nothing after it counts.
+  same character, at least as long as the opening run, indented at most 3
+  spaces (CommonMark's rule). A backtick run with another backtick later on
+  the same line is inline code, not a fence. An unclosed fence runs to end of
+  file, so nothing after it counts.
+- [ ] The reader works under gawk, mawk, BWK awk and busybox awk: no `{m,n}`
+  interval expressions (mawk 1.3.4 20240123 panics on
+  `^ {0,3}(```+|~~~+)`; older mawk lacks intervals entirely).
 - [ ] CRLF guidance files behave the same as LF.
 - [ ] Real, unfenced sections keep working exactly as today, including
   `- none:` and per-category commands, and the existing fixtures in
   `waiver/fixture.sh` and the health smokes keep passing unchanged.
-- [ ] In the mstack checkout with `shellcheck` absent from PATH, `run`
-  returns `VERDICT:NO-TOOLS` (exit 31), not `NONE-DECLARED`.
+- [ ] mstack's own `AGENTS.md` and `CLAUDE.md`, copied into a repo with no
+  `*.sh` files (so nothing is auto-detected), make `run` return
+  `VERDICT:NO-TOOLS` (exit 31), not `NONE-DECLARED`.
 - [ ] `init.sh` appends a real section to a guidance file whose only
   `## Health Stack` heading is fenced.
 - [ ] No new per-line or per-category process launches beyond today's: one
-  awk per guidance file per reader call, as now (Git Bash launch cost).
+  awk per guidance file per reader call, as now (Git Bash launch cost). The
+  readers match the section's lines in bash, not with a second awk.
 
 ## Design
 
@@ -84,17 +91,18 @@ One fence-aware reader in `lib.sh`, next to `guidance_files`:
 # empty. Prints nothing when the file has no such heading outside fenced code.
 health_stack_lines() {
   awk -v heading="${2:-}" '
+    function indent(s) { match(s, /^ */); return RLENGTH }
     { sub(/\r$/, "") }
-    fence == "" {
-      if (match($0, /^ {0,3}(```+|~~~+)/)) {
-        fence = substr($0, RSTART, RLENGTH); sub(/^ +/, "", fence); next
-      }
+    fence == "" && indent($0) <= 3 && match($0, /^ *(```+|~~~+)/) {
+      f = substr($0, RSTART, RLENGTH); sub(/^ +/, "", f)
+      if (substr(f, 1, 1) != "`" || index(substr($0, RSTART + RLENGTH), "`") == 0) { fence = f; next }
     }
     fence != "" {
-      t = $0; sub(/^ {0,3}/, "", t); sub(/[ \t]+$/, "", t)
-      c = substr(fence, 1, 1)
-      run = t; gsub("[^" c "]", "", run)
-      if (substr(t, 1, 1) == c && run == t && length(t) >= length(fence)) fence = ""
+      if (indent($0) <= 3) {
+        t = $0; sub(/^ +/, "", t); sub(/[ \t]+$/, "", t)
+        c = substr(fence, 1, 1); run = t; gsub("[^" c "]", "", run)
+        if (t != "" && run == t && length(t) >= length(fence)) fence = ""
+      }
       next
     }
     /^## Health Stack[ \t]*$/ {
@@ -107,16 +115,24 @@ health_stack_lines() {
 }
 ```
 
-The closing test: after stripping up to 3 leading spaces and trailing
-whitespace, the line is made only of the opening fence character and is at
-least as long as the opening run. An info string after the opening fence
-(```` ```markdown ````) is allowed; anything after a closing run keeps the
-fence open, as in CommonMark.
+The closing test: on a line indented at most 3 spaces, after stripping the
+indent and trailing whitespace, the line is made only of the opening fence
+character and is at least as long as the opening run. An info string after
+the opening fence (```` ```markdown ````) is allowed, except that a backtick
+run followed later by another backtick is inline code and opens nothing.
+Anything after a closing run keeps the fence open, as in CommonMark. The
+indent is measured with `match(s, /^ */)` and compared in awk, because mawk
+1.3.4 panics on an interval inside a group and older mawk has no intervals.
+This version was run against 15 fence fixtures under Git Bash gawk 5.0.0,
+WSL gawk, original-awk 2023-11-27, busybox 1.36.1 awk and mawk 1.3.4
+20240123 (all correct).
 
-- `guidance_declares_none` pipes `health_stack_lines "$doc"` into the
-  existing `/^- *none:/` test.
-- `configured_cmd` pipes `health_stack_lines "$doc"` into the existing
-  `^- *<cat>:` extraction.
+- `guidance_declares_none` captures `section="$(health_stack_lines "$doc")"`
+  and tests `re=$'(^|\n)- *none:'; [[ $section =~ $re ]]`. No second awk.
+- `configured_cmd` reads `health_stack_lines "$doc"` line by line and
+  matches `[[ $line =~ ^-\ *$cat:\ *(.*)$ ]]`, printing `${BASH_REMATCH[1]}`.
+  No second awk. (`-   test:   npm test -- --ci` gives `npm test -- --ci`;
+  `- none:` with no value still counts; `text - none: inline` does not.)
 - `init.sh:66` replaces the `grep -q` with
   `[ -n "$(health_stack_lines "$guidance_file" --heading)" ]`. One fence
   parser, no second copy.
@@ -145,20 +161,37 @@ or `HEALTH_COMMAND_*` are read.
 1. Write the fixture cases first in `health-score-smoke.sh` (it has the
    fixture repo and `write_config` helpers) and run them against today's
    scripts; record the failing output in the evidence directory:
-   - fenced `- none:` only, `shellcheck` stripped from PATH: expect
-     `VERDICT:NO-TOOLS`, rc 31;
+   - fenced `- none:` only (the fixture has no `*.sh`, so leave PATH alone
+     and keep jq): expect `VERDICT:NO-TOOLS`, rc 31;
    - fenced `- test: …` only: `detect` must not print a `test:` line;
    - fenced example followed by a real section with `- test: true`: `detect`
      prints `test:true`;
    - `~~~` fence and a 4-backtick fence containing a 3-backtick line;
    - unclosed fence before a real-looking section: nothing read;
    - CRLF copy of the real-section fixture: same result as LF;
-   - `## Health Stack Notes` heading: not a section.
+   - `## Health Stack Notes` heading: not a section;
+   - a line starting with inline code (```` ```inline``` text ````) before a
+     real section: `- lint:` after it is still read;
+   - a real section containing a fence with `## Other` and `- none: X`
+     inside: the section does not end there, `none` does not count, and a
+     `- test:` after the closing fence is read;
+   - a closing fence indented 1-3 spaces closes the block;
+   - a closing run followed by text (```` ``` trailing ````) keeps the block
+     open;
+   - ```` ``` ```` indented 4 spaces is not a fence;
+   - an empty real section: `health_stack_lines <file> --heading` prints
+     `yes`.
 2. Add `health_stack_lines` (and the heading check) to `lib.sh`.
 3. Switch `guidance_declares_none`, `configured_cmd` and `init.sh` to it.
 4. Add an `init.sh` case to `install-paths-smoke.sh` (the suite that runs
-   `init.sh`): a guidance file whose only `## Health Stack` is fenced gets
-   the real section appended, and a file with a real section is left alone.
+   `init.sh`). `init.sh` appends only when `detect` prints something
+   (`init.sh:68-69`), so the fixture repo needs a marker that is always
+   detected, such as `: > go.mod` (gives `test:go test ./...`). Call
+   `bootstrap --with-agent-docs` (the existing call at
+   `install-paths-smoke.sh:165` omits the flag). Assert: a guidance file
+   whose only `## Health Stack` is fenced gets a real section appended, and
+   that section does not contain the fenced example's command; a file with a
+   real section is left alone.
 5. `CHANGELOG.md`: one line under Unreleased, Fixed.
 
 ## Verification
@@ -171,10 +204,13 @@ Checks:
 - [cmd] `test "$(grep -c 'health_stack_lines' skills/mstack-run/scripts/health-check.sh)" -ge 2`
 - [cmd] `! grep -n 'grep -q "## Health Stack"' skills/mstack-run/scripts/init.sh`
 - [cmd] `test "$(grep -c '/\^## Health Stack/' skills/mstack-run/scripts/health-check.sh)" = 0`
-- [assert] `env PATH="$(command -v shellcheck >/dev/null && printf '%s' "$PATH" | tr ':' '\n' | grep -vxF "$(dirname "$(command -v shellcheck)")" | paste -sd: - || printf '%s' "$PATH")" PLAN_ID=109 bash skills/mstack-run/scripts/health-check.sh run 2>/dev/null | grep -x 'VERDICT:NO-TOOLS'` (mstack's own guidance, `shellcheck` hidden: the fenced `- none:` example must not count)
+- [assert] `s="$PWD/skills/mstack-run/scripts/health-check.sh"; d=$(mktemp -d) && git -C "$d" init -q && cp AGENTS.md CLAUDE.md "$d/" && (cd "$d" && bash "$s" run 2>/dev/null) | grep -x 'VERDICT:NO-TOOLS'` (mstack's own guidance in a repo with no `*.sh` files, so nothing is auto-detected and PATH is untouched: the fenced `- none:` example must not count)
 - [manual] From omp's built-in `bash` in the mstack checkout (the shell where
   it fails today), `PLAN_ID=109 bash skills/mstack-run/scripts/health-check.sh run`
   prints `VERDICT:NO-TOOLS` and exits 31; from Git Bash it still prints
   `VERDICT:PASS`.
 - [manual] Run `waiver-smoke.sh` under WSL (it stops early under Git Bash at
   its existing `file:///tmp` shallow clone).
+- [manual] Under WSL, run the Task 1 fence fixtures with `awk` pointing at
+  `mawk` (`d=$(mktemp -d); ln -s "$(command -v mawk)" "$d/awk";
+  PATH="$d:$PATH" bash skills/mstack-run/scripts/health-score-smoke.sh`).
